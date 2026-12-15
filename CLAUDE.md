@@ -6,7 +6,9 @@ A Rust client library for the TP-Link Omada REST API.
 
 - **API spec**: `oas.json` (OpenAPI 3.0.1 — Omada Open API v0.1)
 - **Scope**: Only a subset of endpoints from the spec will be implemented; add methods as needed rather than generating the full spec
-- **HTTP client**: `reqwest` with `tokio` async runtime (use the `async`/`await` style throughout)
+- **Rust edition / MSRV**: Edition 2024, `rust-version = "1.88"`
+- **HTTP transport**: Pluggable `HttpClient` trait in `src/http_client.rs` built on `http` + `bytes`; `reqwest` is an optional default feature and `hyper-util` is an optional feature
+- **JSON backend**: Selectable mutually exclusive features (`serde_json` default, `sonic-rs`, `simd-json`)
 
 ## Development Commands
 
@@ -14,17 +16,21 @@ A Rust client library for the TP-Link Omada REST API.
 cargo build
 cargo test
 cargo clippy -- -W clippy::pedantic
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
 Run `cargo clippy -- -W clippy::pedantic` after each change. Clippy warnings are not gospel — suppress them with `#[allow(...)]` when they conflict with readability or the Rust API Guidelines. Prefer idiomatic, readable code over mechanical lint compliance.
 
 ## Architecture
 
-- All public API methods live on a central `OmadaClient` struct in `src/lib.rs` (or submodules under `src/`)
-- The client holds the base URL, `omadacId`, and an authenticated `reqwest::Client`
-- Public request/response types (returned to API consumers) are defined in `src/models.rs` and re-exported at the crate root via `pub use models::*`
+- All public API methods live on `OmadaClient<H>` in `src/lib.rs` (defaulting `H = reqwest::Client` when the `reqwest` feature is enabled)
+- The client holds the normalized base URL, `omadacId`, credentials, an `HttpClient`, and shared token state (`Clone` when `H: Clone`)
+- Pluggable HTTP transport lives in `src/http_client.rs` (`HttpClient` trait, blanket impls for `&H`/`Arc<H>`/`Box<H>`, optional `reqwest` and `hyper-util` impls, internal request builder, and `TRACE` logging with sensitive header redaction)
+- Public request/response types are generated at build time by `build.rs` from `oas.json` + `models.json` into `$OUT_DIR/models.rs` and re-exported through `src/models.rs` and the crate root via `pub use models::*`
+  - To add models for a new endpoint, add its `operationId` to `"operations"` in `models.json` (transitive `$ref` dependencies are pulled in automatically); add optional `"rename"` / `"field_overrides"` entries only when customizing names or requiredness
+  - Non-schema types (`Page<T>`, `GroupProfileType`, query-param structs like `DeviceListParams`) live by hand in `src/models.rs`
 - Internal-only types (e.g. auth request bodies, token structs) stay in `src/lib.rs` alongside the code that uses them
-- Each client instance will have an access token.  The client is responsible for managing the lifetime of this token.  Locking and update strategies should minimize contention and favor performance.
+- Each client instance manages its access token lifetime with fast-path `RwLock` reads and serialized async refresh (`futures_util::lock::Mutex`) to prevent concurrent refresh races, plus automatic re-authentication fallback for `client_credentials` clients
 
 ## Method Naming
 

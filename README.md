@@ -1,7 +1,8 @@
 # omada-client
 
 An async Rust client for the [TP-Link Omada Open API](https://www.tp-link.com/us/support/download/omada-software-controller/).
-Built on [`reqwest`](https://docs.rs/reqwest) and [`tokio`](https://tokio.rs).
+Uses [`reqwest`](https://docs.rs/reqwest) by default, or any custom HTTP transport
+implementing [`HttpClient`] (including [`hyper-util`](https://docs.rs/hyper-util)).
 
 ## Installation
 
@@ -10,10 +11,25 @@ Built on [`reqwest`](https://docs.rs/reqwest) and [`tokio`](https://tokio.rs).
 omada-client = "0.1"
 ```
 
-By default the `serde_json` feature is enabled. To use `sonic-rs` instead:
+By default the `serde_json` and `reqwest` features are enabled. To use `sonic-rs`
+instead of `serde_json`:
 
 ```toml
-omada-client = { version = "0.1", default-features = false, features = ["sonic-rs"] }
+omada-client = { version = "0.1", default-features = false, features = ["sonic-rs", "reqwest"] }
+```
+
+To omit `reqwest` and bring your own HTTP client (such as a custom `hyper` /
+`hyper-util` wrapper) via [`HttpClient`]:
+
+```toml
+omada-client = { version = "0.1", default-features = false, features = ["serde_json"] }
+```
+
+Or enable the optional `hyper-util` feature for a built-in [`HttpClient`]
+implementation on `hyper_util::client::legacy::Client`:
+
+```toml
+omada-client = { version = "0.1", default-features = false, features = ["serde_json", "hyper-util"] }
 ```
 
 ## Authentication
@@ -195,10 +211,10 @@ async fn main() -> omada_client::Result<()> {
 
 ## Logging
 
-Request and response details (URL, headers, body) are emitted at the `DEBUG`
-log level using the [`log`](https://docs.rs/log) crate. Enable them with any
-`log`-compatible subscriber such as `env_logger`:
+Request and response details (URL, headers with credentials redacted, and body)
+are emitted at the `TRACE` log level using the [`log`](https://docs.rs/log)
+crate. Enable them with any `log`-compatible subscriber such as `env_logger`:
 
 ```sh
-RUST_LOG=omada_client=debug cargo run
+RUST_LOG=omada_client=trace cargo run
 ```

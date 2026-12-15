@@ -1,0 +1,361 @@
+{
+  "operations": [
+    "getSiteList",
+    "getWlanGroupList",
+    "createWlanGroup",
+    "deleteWlanGroup",
+    "getScenarioList",
+    "getGroupProfiles",
+    "getWifiCallingProfiles",
+    "createWifiCallingProfile",
+    "copyWifiCallingProfile",
+    "getPPSKProfiles",
+    "getPPSKProfileDetail",
+    "getRadiusProfileList",
+    "createRadiusProfile",
+    "modifyRadiusProfile",
+    "deleteRadiusProfile",
+    "getSsidList",
+    "createSsid",
+    "getSsidDetail",
+    "deleteSsid",
+    "updateSsidBasicConfig",
+    "updateSsidWlanSchedule",
+    "updateSsidWifiCallingConfig",
+    "updateSsidRateLimitConfig",
+    "updateSsidRateControlConfig",
+    "updateSsidMultiCastConfig",
+    "updateSsidMacFilterConfig",
+    "updateSsidLoadBalanceConfig",
+    "updateSsidHotspotV2Setting",
+    "updateSsidDhcpOptionConfig",
+    "updateSsidBandSteerConfig",
+    "getOverviewDetail",
+    "getUplinkWiredDetail",
+    "getDownlinkWiredDevices",
+    "getApVlanConfig",
+    "getSpeedTestResults",
+    "getApSnmpConfig",
+    "getRFScanResultV2",
+    "getRadiosDetail",
+    "getApPortList",
+    "getApPortVlans",
+    "getParingWindowResult",
+    "getApP2pInfo",
+    "getMeshStatistics",
+    "getApLldpConfig",
+    "getGeneralConfig_2",
+    "modifyGeneralConfig_2",
+    "getIpSettingConfig",
+    "modifyIpSettingConfig",
+    "getIpv6SettingConfig",
+    "modifyIpv6SettingConfig",
+    "getRadiosConfig",
+    "modifyRadiosConfig",
+    "getApOfdmaConfig",
+    "modifyApOfdmaConfig",
+    "getApQoSConfig",
+    "modifyApQosConfig",
+    "getApLoadBalanceConfig",
+    "modifyApLoadBalanceConfig",
+    "getApTrunkSettingConfig",
+    "modifyApTrunkSettingConfig",
+    "modifyApServicesConfig",
+    "getApBridgeInfo",
+    "modifyApBridgeInfo",
+    "getAntennaGainConfig",
+    "modifyAntennaGainConfig",
+    "getApUplinkConfig",
+    "modifyApUpLinkConfig",
+    "getPowerSavingConfig",
+    "modifyPowerSavingConfig",
+    "getApManagementSsidConfig",
+    "modifyApManagementSsidConfig",
+    "getChannelLimitConfig",
+    "modifyChannelLimitConfig",
+    "modifyApChannelConfig",
+    "getAntSwitchConfig",
+    "modifyAntSwitchConfig",
+    "getAfcConfig",
+    "modifyAfcConfig",
+    "modifyApWlanGroup",
+    "modifyApPort",
+    "triggerRadioFrequencyScanV2",
+    "triggerSpeedTest",
+    "startParingWindow",
+    "stopParingWindow",
+    "triggerSpectralScan",
+    "stopSpectralScan",
+    "triggerFullChannelDetect",
+    "updateApLocationUseGps",
+    "moveSiteForAps",
+    "getDeviceList",
+    "getLanNetworkListV3",
+    "getLanProfileList",
+    "createLanProfile",
+    "deleteLanProfile",
+    "modifyLanProfile",
+    "getSwitchInfo",
+    "getGeneralConfig",
+    "modifyGeneralConfig",
+    "modifySwitchPort",
+    "setProfileForGivenPort_1",
+    "listSwitchNetworks",
+    "modifySwitchNetwork"
+  ],
+  "skip": [
+    "ResponseIdVO",
+    "SwitchProfileID"
+  ],
+  "rename": {
+    "AP LAN Port List": "ApLanPort",
+    "AP radio traffic entity": "ApRadioTraffic",
+    "AfcConfigOpenApiVO": "ApAfcConfig",
+    "ApAdvancedLoadBalanceOpenApiVO": "ApLoadBalanceConfig",
+    "ApAdvancedQosOpenApiVO": "ApQosConfig",
+    "ApAnteGainConfig": "ApAntennaGainConfig",
+    "ApDownLinkStatusVO": "ApDownlinkStatus",
+    "ApIPv6Setting": "ApIpv6Setting",
+    "ApManagementSsidConfig": "ApManagementWlan",
+    "ApMgtSsidEnterpriseSettingOpenApiVO": "ApMgtEnterpriseSetting",
+    "ApMgtSsidPskSettingOpenApiVO": "ApMgtPskSetting",
+    "ApMgtSsidVlanCustomSettingOpenApiVO": "ApMgtVlanCustomConfig",
+    "ApMgtSsidVlanSettingOpenApiVO": "ApMgtVlanSetting",
+    "ApMoveSiteOpenApiVO": "ApMoveSiteRequest",
+    "ApOverviewInfo": "ApOverview",
+    "ApRadioAnteGainConfigOpenApiVO": "ApRadioAntennaGain",
+    "ApSnmpVO": "ApSnmpInfo",
+    "ApUpdateWlanGroupOpenApiVO": "UpdateApWlanGroupRequest",
+    "ApVlansVO": "ApVlanSummary",
+    "ApWiredDownlink": "ApWiredDownlinkStatus",
+    "ApWiredUplink": "ApWiredUplinkStatus",
+    "ApWiredUplinkInfo": "ApWiredUplinkDetail",
+    "CarrierOpenApiVO": "WifiCallingCarrier",
+    "ChannelLimitConfigOpenApiVO": "ApChannelLimitConfig",
+    "CopyWifiCallingProfileOpenApiVO": "CopyWifiCallingProfileRequest",
+    "CreateRadiusProfileOpenApiVO": "RadiusProfileRequest",
+    "CreateSsidOpenApiVO": "CreateSsidRequest",
+    "CreateWifiCallingProfileOpenApiVO": "CreateWifiCallingProfileRequest",
+    "CreateWlanGroupOpenApiVO": "CreateWlanGroupRequest",
+    "CustomRateLimitSettingOpenApiVO": "RateLimitCustomSetting",
+    "DeviceLocationDetailVO": "DeviceLocation",
+    "Dhcp Servers setting": "DhcpGuard",
+    "DhcpSettingInfo": "DhcpSettings",
+    "Dhcpv6 Servers setting": "Dhcpv6Guard",
+    "Dhcpv6 Setting": "Dhcpv6Settings",
+    "EPDGOpenApiVO": "WifiCallingEpdg",
+    "FullChanScanCommandOpenApiVO": "ApFullChannelDetectRequest",
+    "GroupOpenApiVO": "GroupProfile",
+    "IPSubnetsOpenApiVO": "IpSubnet",
+    "IPv6SubnetsOpenApiVO": "Ipv6Subnet",
+    "ImpbVO": "SwitchPortImpb",
+    "InstancesVO": "SpanningTreeInstance",
+    "Interference": "RfScanInterference",
+    "Interference data entity": "RfScanInterferenceEntry",
+    "Lan network proto: Pass-Through mode": "PassThroughSettings",
+    "Lan network proto: SLAAC+Stateless DHCP mode or SLAAC+RDNSS mode": "SlaacSettings",
+    "LanNetworkOpenApiV3GridVOLanNetworkQueryOpenApiV3VO": "LanNetworkPage",
+    "LanNetworkQueryOpenApiV3VO": "LanNetwork",
+    "Modify AP LAN Port": "UpdateApLanPort",
+    "ModifyApAdvancedQosOpenApiVO": "UpdateApQosConfig",
+    "MoveSiteIdOpenApiVO": "MoveSiteResult",
+    "OswIpSettingBriefOpenapiVO": "SwitchIpSetting",
+    "OswLagBasicVO": "SwitchLagSetting",
+    "OswMlagPeerSettingVO": "SwitchMlagPeerSetting",
+    "OswNetworkGridOswNetworkOpenApi": "SwitchNetworksPage",
+    "OswNetworkOpenApi": "SwitchNetwork",
+    "OswPortDhcpL2RelayVO": "SwitchPortDhcpL2Relay",
+    "OswPortSettingVO": "SwitchPortConfig",
+    "OswSdmApplicationVO": "SdmApplication",
+    "OswSdmBriefVO": "SdmTemplate",
+    "OswSdmTemplateVO": "SwitchSdm",
+    "OswStandPortVO": "SwitchStandPort",
+    "P2pInfoOpenApiVO": "P2pDevice",
+    "PPSKProfileVO": "PpskProfileDetail",
+    "PPSKRateLimitSettingVO": "PpskRateLimit",
+    "PSKVO": "PskEntry",
+    "PortInfo": "SwitchPortInfo",
+    "PortVO": "SwitchPortRef",
+    "PpskProfileBriefInfo": "PpskProfileBrief",
+    "Ra Setting": "RaSettings",
+    "SiteSummaryInfo": "Site",
+    "SpeedTestCommand": "ApSpeedTestCommand",
+    "SsidMultiCastOpenApiVO": "SsidMulticast",
+    "Switch custom DHCP Options": "OswDhcpCustomOption",
+    "SwitchOverviewInfo": "SwitchInfo",
+    "UpdateAfcConfigOpenApiVO": "UpdateApAfcConfig",
+    "UpdateApAdvancedLoadBalanceOpenApiVO": "UpdateApLoadBalanceConfig",
+    "UpdateApAnteGainConfig": "UpdateApAntennaGainConfig",
+    "UpdateApRadioAnteGainConfigOpenApiVO": "UpdateApRadioAntennaGain",
+    "UpdateChannelLimitConfigOpenApiVO": "UpdateApChannelLimitConfig",
+    "UpdateSsidBandSteerOpenApiVO": "UpdateSsidBandSteerRequest",
+    "UpdateSsidBasicConfigOpenApiVO": "UpdateSsidBasicConfigRequest",
+    "UpdateSsidDhcpOptionOpenApiVO": "UpdateSsidDhcpOptionRequest",
+    "UpdateSsidHotspotV2SettingOpenApiVO": "UpdateSsidHotspotV2Request",
+    "UpdateSsidLoadBalanceOpenApiVO": "UpdateSsidLoadBalanceRequest",
+    "UpdateSsidMacFilterOpenApiVO": "UpdateSsidMacFilterRequest",
+    "UpdateSsidMultiCastOpenApiVO": "UpdateSsidMulticastRequest",
+    "UpdateSsidRateControlOpenApiVO": "UpdateSsidRateControlRequest",
+    "UpdateSsidRateLimitOpenApiVO": "UpdateSsidRateLimitRequest",
+    "UpdateSsidWlanScheduleOpenApiVO": "UpdateSsidWlanScheduleRequest",
+    "UpdateWifiCallingOpenApiVO": "UpdateSsidWifiCallingRequest",
+    "custom DHCP Options": "DhcpOption",
+    "dhcp ip setting entity": "DhcpIpSetting",
+    "dynamic ipv6 setting entity": "DynamicIpv6Setting",
+    "static ip setting entity": "StaticIpSetting",
+    "static ipv6 setting entity": "StaticIpv6Setting"
+  },
+  "aliases": {
+    "SwitchDhcpOption": "OswDhcpCustomOption",
+    "SwitchDhcpRange": "OswDhcpServerRange",
+    "SwitchDhcpRelay": "OswDhcpRelay",
+    "SwitchDhcpServer": "OswDhcpServer"
+  },
+  "field_overrides": {
+    "CopyWifiCallingProfileOpenApiVO": {
+      "name": {
+        "required": true
+      }
+    },
+    "CreateWifiCallingProfileOpenApiVO": {
+      "name": {
+        "required": true
+      }
+    },
+    "DeviceInfo": {
+      "type": {
+        "name": "device_type"
+      }
+    },
+    "EPDGOpenApiVO": {
+      "type": {
+        "name": "epdg_type"
+      }
+    },
+    "GroupOpenApiVO": {
+      "groupId": {
+        "required": true
+      },
+      "name": {
+        "required": true
+      },
+      "type": {
+        "name": "group_type",
+        "required": true
+      }
+    },
+    "LanNetworkOpenApiV3GridVOLanNetworkQueryOpenApiV3VO": {
+      "currentPage": {
+        "required": true
+      },
+      "currentSize": {
+        "required": true
+      },
+      "data": {
+        "required": true
+      },
+      "totalRows": {
+        "required": true
+      }
+    },
+    "LanNetworkQueryOpenApiV3VO": {
+      "lanNeworkIpv6Config": {
+        "name": "lan_network_ipv6_config"
+      }
+    },
+    "LanProfileOpenApiVO": {
+      "type": {
+        "name": "profile_type"
+      }
+    },
+    "MacAddressOpenApiVO": {
+      "macAddress": {
+        "required": true
+      }
+    },
+    "OswNetworkGridOswNetworkOpenApi": {
+      "currentPage": {
+        "required": true
+      },
+      "currentSize": {
+        "required": true
+      },
+      "data": {
+        "required": true
+      },
+      "totalRows": {
+        "required": true
+      }
+    },
+    "PPSKExpirationVO": {
+      "type": {
+        "name": "expiration_type"
+      }
+    },
+    "PPSKProfileVO": {
+      "type": {
+        "name": "profile_type"
+      }
+    },
+    "SiteSummaryInfo": {
+      "name": {
+        "required": true
+      },
+      "siteId": {
+        "required": true
+      },
+      "type": {
+        "name": "site_type"
+      }
+    },
+    "SsidDetailOpenApiVO": {
+      "name": {
+        "required": true
+      },
+      "ssidId": {
+        "required": true
+      }
+    },
+    "SsidOpenApiVO": {
+      "name": {
+        "required": true
+      },
+      "ssidId": {
+        "required": true
+      }
+    },
+    "SsidPpskSettingOpenApiVO": {
+      "type": {
+        "name": "ppsk_type"
+      }
+    },
+    "SsidWlanScheduleOpenApiVO": {
+      "wlanScheduleEnable": {
+        "required": true
+      }
+    },
+    "Switch custom DHCP Options": {
+      "type": {
+        "name": "option_type"
+      }
+    },
+    "VenueInfoOpenApiVO": {
+      "type": {
+        "name": "venue_type"
+      }
+    },
+    "WlanGroupOpenApiVO": {
+      "name": {
+        "required": true
+      },
+      "wlanId": {
+        "required": true
+      }
+    },
+    "custom DHCP Options": {
+      "type": {
+        "name": "option_type"
+      }
+    }
+  }
+}

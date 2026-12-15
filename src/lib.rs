@@ -47,14 +47,24 @@ pub use json::Error as JsonError;
 
 use std::{
     collections::VecDeque,
-    sync::Arc,
+    fmt,
+    future::Future,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
-use futures_util::{stream::BoxStream, StreamExt as _};
-use log::{debug, log_enabled, Level};
+use futures_util::{lock::Mutex as AsyncMutex, stream::BoxStream, StreamExt as _};
 use serde::{Deserialize, Serialize};
-use std::sync::RwLock;
+
+pub use bytes;
+pub use http;
+
+pub mod http_client;
+pub use http_client::{BoxError, HttpClient};
+#[cfg(feature = "hyper-util")]
+pub use http_client::HyperUtilError;
+
+use http_client::HttpClientExt as _;
 
 pub mod models;
 pub use models::*;
@@ -64,9 +74,17 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Crate-level error type.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// An HTTP transport error.
+    /// An HTTP transport or request-construction error.
     #[error("HTTP error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] BoxError),
+
+    /// A non-2xx HTTP status response whose body could not be parsed as an
+    /// Omada JSON API error.
+    #[error("HTTP status {status}: {body}")]
+    HttpStatus {
+        status: http::StatusCode,
+        body: String,
+    },
 
     /// A non-zero error code returned in the Omada API response body.
     #[error("API error {error_code}: {msg}")]
@@ -77,84 +95,10 @@ pub enum Error {
     Json(#[from] json::Error),
 }
 
-// ── Debug-logged HTTP execution ───────────────────────────────────────────────
-
-/// Logs the request line and headers (and body if byte-buffered) at DEBUG level.
-fn log_request(req: &reqwest::Request) {
-    debug!("--> {} {}", req.method(), req.url());
-    for (name, value) in req.headers() {
-        debug!("    {}: {}", name, value.to_str().unwrap_or("<binary>"));
-    }
-    if let Some(bytes) = req.body().and_then(reqwest::Body::as_bytes) {
-        if !bytes.is_empty() {
-            debug!("    {}", String::from_utf8_lossy(bytes));
-        }
-    }
-}
-
-/// Logs the response status line and headers at DEBUG level.
-fn log_response_head(resp: &reqwest::Response) {
-    debug!("<-- {}", resp.status());
-    for (name, value) in resp.headers() {
-        debug!("    {}: {}", name, value.to_str().unwrap_or("<binary>"));
-    }
-}
-
-/// Extension that replaces `.send().await?.json::<T>().await?` with a single
-/// call that additionally logs the full request and response at DEBUG level.
-///
-/// When the `debug` log level is disabled the hot-path is identical in
-/// performance to the plain `reqwest` call: response bytes are collected once
-/// and fed to the active JSON backend's `from_slice`, which is exactly what
-/// reqwest's own `.json()` does internally (using `serde_json`).
-trait RequestBuilderExt {
-    /// Serialize `body` with the active JSON backend and attach it as the
-    /// request body with `Content-Type: application/json`.
-    fn body_json<B: serde::Serialize>(self, body: &B) -> crate::Result<Self>
-    where
-        Self: Sized;
-
-    async fn send_json<T>(self) -> crate::Result<T>
-    where
-        T: for<'de> serde::Deserialize<'de>;
-}
-
-impl RequestBuilderExt for reqwest::RequestBuilder {
-    fn body_json<B: serde::Serialize>(self, body: &B) -> crate::Result<Self> {
-        let bytes = json::to_vec(body).map_err(crate::Error::Json)?;
-        Ok(self.header("Content-Type", "application/json").body(bytes))
-    }
-
-    async fn send_json<T>(self) -> crate::Result<T>
-    where
-        T: for<'de> serde::Deserialize<'de>,
-    {
-        let do_log = log_enabled!(Level::Debug);
-
-        if do_log {
-            // Clone the builder to inspect the request without consuming it.
-            // try_clone() returns None only for streaming bodies; all requests
-            // in this crate use byte-buffered JSON bodies, so this always succeeds.
-            if let Some(snapshot) = self.try_clone() {
-                if let Ok(req) = snapshot.build() {
-                    log_request(&req);
-                }
-            }
-        }
-
-        let resp = self.send().await?;
-
-        if do_log {
-            log_response_head(&resp);
-        }
-
-        let bytes = resp.bytes().await?;
-
-        if do_log && !bytes.is_empty() {
-            debug!("    {}", String::from_utf8_lossy(&bytes));
-        }
-
-        json::from_slice::<T>(&bytes).map_err(crate::Error::Json)
+#[cfg(feature = "reqwest")]
+impl From<reqwest::Error> for Error {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Http(Box::new(err))
     }
 }
 
@@ -242,11 +186,26 @@ struct TokenResult {
 /// How early to refresh before the token's actual expiry time.
 const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(60);
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthGrant {
+    ClientCredentials,
+    AuthorizationCode,
+}
+
 struct TokenState {
     access_token: Arc<str>,
     refresh_token: Arc<str>,
     expires_at: Instant,
+}
+
+impl fmt::Debug for TokenState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenState")
+            .field("access_token", &"<redacted>")
+            .field("refresh_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 fn token_state_from(r: TokenResult) -> TokenState {
@@ -258,36 +217,55 @@ fn token_state_from(r: TokenResult) -> TokenState {
     }
 }
 
+fn normalize_base_url(base_url: impl Into<String>) -> Arc<str> {
+    let raw = base_url.into();
+    Arc::from(raw.trim_end_matches('/'))
+}
+
 // ── ClientBuilder ─────────────────────────────────────────────────────────────
+
+/// Default [`reqwest::Client`] builder configuration used by [`ClientBuilder`]
+/// when the `reqwest` feature is enabled.
+#[cfg(feature = "reqwest")]
+#[derive(Debug, Default)]
+pub struct ReqwestBuilder {
+    accept_invalid_certs: bool,
+}
 
 /// Builder for configuring and constructing an [`OmadaClient`] or
 /// [`AuthSession`].
 ///
-/// Obtain one via [`OmadaClient::builder`].
-///
-/// # Example
-///
-/// ```no_run
-/// # async fn example() -> omada_client::Result<()> {
-/// let client = omada_client::OmadaClient::builder()
-///     .danger_accept_invalid_certs(true)
-///     .with_client_credentials("https://omada.example.com", "abc123", "id", "secret")
-///     .await?;
-/// # Ok(()) }
-/// ```
+/// With the default `reqwest` feature enabled, obtain a builder via
+/// [`OmadaClient::builder`] or [`ClientBuilder::new`]. To supply your own
+/// [`HttpClient`] implementation (e.g. a `hyper-util` client or custom
+/// wrapper), use [`OmadaClient::with_http_client`] or
+/// [`ClientBuilder::with_http_client`].
+#[cfg(feature = "reqwest")]
 #[derive(Debug, Default)]
-pub struct ClientBuilder {
-    accept_invalid_certs: bool,
+pub struct ClientBuilder<H = ReqwestBuilder> {
+    inner: H,
 }
 
-impl ClientBuilder {
+/// Builder for configuring and constructing an [`OmadaClient`] or
+/// [`AuthSession`] backed by a caller-supplied [`HttpClient`].
+///
+/// Obtain one via [`OmadaClient::with_http_client`] or
+/// [`ClientBuilder::with_http_client`].
+#[cfg(not(feature = "reqwest"))]
+#[derive(Debug)]
+pub struct ClientBuilder<H> {
+    inner: H,
+}
+
+#[cfg(feature = "reqwest")]
+impl ClientBuilder<ReqwestBuilder> {
     /// Creates a new builder with default settings (TLS verification enabled).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Disables TLS certificate verification.
+    /// Disables TLS certificate verification on the built-in `reqwest` client.
     ///
     /// **Security warning**: disabling certificate verification makes the
     /// connection vulnerable to man-in-the-middle attacks. Only use this when
@@ -295,15 +273,15 @@ impl ClientBuilder {
     /// trusted private network.
     #[must_use]
     pub fn danger_accept_invalid_certs(mut self, accept: bool) -> Self {
-        self.accept_invalid_certs = accept;
+        self.inner.accept_invalid_certs = accept;
         self
     }
 
     fn build_http_client(&self) -> Result<reqwest::Client> {
         reqwest::Client::builder()
-            .danger_accept_invalid_certs(self.accept_invalid_certs)
+            .danger_accept_invalid_certs(self.inner.accept_invalid_certs)
             .build()
-            .map_err(Error::Http)
+            .map_err(Error::from)
     }
 
     /// Authenticates with the **client credentials** grant and returns a ready
@@ -320,29 +298,10 @@ impl ClientBuilder {
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
     ) -> Result<OmadaClient> {
-        let base_url = base_url.into();
-        let omadac_id = omadac_id.into();
-        let client_id = client_id.into();
-        let client_secret = client_secret.into();
         let http = self.build_http_client()?;
-
-        let token = OmadaClient::fetch_client_credentials_token(
-            &http,
-            &base_url,
-            &omadac_id,
-            &client_id,
-            &client_secret,
-        )
-        .await?;
-
-        Ok(OmadaClient {
-            base_url,
-            omadac_id,
-            client_id,
-            client_secret,
-            http,
-            token: Arc::new(RwLock::new(token)),
-        })
+        ClientBuilder::with_http_client(http)
+            .with_client_credentials(base_url, omadac_id, client_id, client_secret)
+            .await
     }
 
     /// Exchanges an authorization code for an access token and returns a ready
@@ -363,29 +322,10 @@ impl ClientBuilder {
         client_secret: impl Into<String>,
         code: impl AsRef<str>,
     ) -> Result<OmadaClient> {
-        let base_url = base_url.into();
-        let omadac_id = omadac_id.into();
-        let client_id = client_id.into();
-        let client_secret = client_secret.into();
         let http = self.build_http_client()?;
-
-        let token = OmadaClient::fetch_auth_code_token(
-            &http,
-            &base_url,
-            &client_id,
-            &client_secret,
-            code.as_ref(),
-        )
-        .await?;
-
-        Ok(OmadaClient {
-            base_url,
-            omadac_id,
-            client_id,
-            client_secret,
-            http,
-            token: Arc::new(RwLock::new(token)),
-        })
+        ClientBuilder::with_http_client(http)
+            .with_authorization_code(base_url, omadac_id, client_id, client_secret, code)
+            .await
     }
 
     /// Logs in to the Omada controller and returns an [`AuthSession`] that can
@@ -406,10 +346,131 @@ impl ClientBuilder {
         username: &str,
         password: &str,
     ) -> Result<AuthSession> {
-        let base_url = base_url.into();
+        let http = self.build_http_client()?;
+        ClientBuilder::with_http_client(http)
+            .login(base_url, omadac_id, client_id, username, password)
+            .await
+    }
+}
+
+impl<H: HttpClient> ClientBuilder<H> {
+    /// Creates a builder backed by a caller-supplied [`HttpClient`] instance.
+    ///
+    /// Any type implementing [`HttpClient`] (including [`Arc<T>`], `&T`,
+    /// `reqwest::Client` with the `reqwest` feature, or
+    /// `hyper_util::client::legacy::Client` with the `hyper-util` feature) can
+    /// be passed here.
+    #[must_use]
+    pub fn with_http_client(http: H) -> Self {
+        Self { inner: http }
+    }
+
+    /// Authenticates with the **client credentials** grant and returns a ready
+    /// client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the API rejects the
+    /// credentials.
+    pub async fn with_client_credentials(
+        self,
+        base_url: impl Into<String>,
+        omadac_id: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Result<OmadaClient<H>> {
+        let base_url = normalize_base_url(base_url);
+        let omadac_id: Arc<str> = Arc::from(omadac_id.into());
+        let client_id: Arc<str> = Arc::from(client_id.into());
+        let client_secret: Arc<str> = Arc::from(client_secret.into());
+        let http = self.inner;
+
+        let token = OmadaClient::<H>::fetch_client_credentials_token(
+            &http,
+            &base_url,
+            &omadac_id,
+            &client_id,
+            &client_secret,
+        )
+        .await?;
+
+        Ok(OmadaClient {
+            base_url,
+            omadac_id,
+            client_id,
+            client_secret,
+            grant: AuthGrant::ClientCredentials,
+            http,
+            token: Arc::new(RwLock::new(token)),
+            refresh_lock: Arc::new(AsyncMutex::new(())),
+        })
+    }
+
+    /// Exchanges an authorization code for an access token and returns a ready
+    /// client.
+    ///
+    /// The code is obtained either via the login-page redirect or by calling
+    /// [`ClientBuilder::login`] followed by [`AuthSession::authorize_code`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the API rejects the code.
+    pub async fn with_authorization_code(
+        self,
+        base_url: impl Into<String>,
+        omadac_id: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        code: impl AsRef<str>,
+    ) -> Result<OmadaClient<H>> {
+        let base_url = normalize_base_url(base_url);
+        let omadac_id: Arc<str> = Arc::from(omadac_id.into());
+        let client_id: Arc<str> = Arc::from(client_id.into());
+        let client_secret: Arc<str> = Arc::from(client_secret.into());
+        let http = self.inner;
+
+        let token = OmadaClient::<H>::fetch_auth_code_token(
+            &http,
+            &base_url,
+            &client_id,
+            &client_secret,
+            code.as_ref(),
+        )
+        .await?;
+
+        Ok(OmadaClient {
+            base_url,
+            omadac_id,
+            client_id,
+            client_secret,
+            grant: AuthGrant::AuthorizationCode,
+            http,
+            token: Arc::new(RwLock::new(token)),
+            refresh_lock: Arc::new(AsyncMutex::new(())),
+        })
+    }
+
+    /// Logs in to the Omada controller and returns an [`AuthSession`] that can
+    /// be used to obtain an authorization code.
+    ///
+    /// This is the first step of the authorization-code flow when no redirect
+    /// URL is configured on the Open API application.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the login is rejected.
+    pub async fn login(
+        self,
+        base_url: impl Into<String>,
+        omadac_id: impl Into<String>,
+        client_id: impl Into<String>,
+        username: &str,
+        password: &str,
+    ) -> Result<AuthSession<H>> {
+        let base_url = normalize_base_url(base_url);
         let omadac_id = omadac_id.into();
         let client_id = client_id.into();
-        let http = self.build_http_client()?;
+        let http = self.inner;
 
         let url = format!("{base_url}/openapi/authorize/login");
         let login = http
@@ -438,19 +499,47 @@ impl ClientBuilder {
 
 /// An active login session used to obtain an authorization code.
 ///
-/// Returned by [`OmadaClient::login`]. Used in the authorization-code flow
-/// when no redirect URL is configured on the Open API application.
-#[derive(Debug)]
-pub struct AuthSession {
-    base_url: String,
+/// Returned by [`ClientBuilder::login`] (or [`OmadaClient::login`] with the
+/// `reqwest` feature). Used in the authorization-code flow when no redirect URL
+/// is configured on the Open API application.
+#[cfg(feature = "reqwest")]
+pub struct AuthSession<H = reqwest::Client> {
+    base_url: Arc<str>,
     omadac_id: String,
     client_id: String,
     csrf_token: String,
     session_id: String,
-    http: reqwest::Client,
+    http: H,
 }
 
-impl AuthSession {
+/// An active login session used to obtain an authorization code.
+///
+/// Returned by [`ClientBuilder::login`]. Used in the authorization-code flow
+/// when no redirect URL is configured on the Open API application.
+#[cfg(not(feature = "reqwest"))]
+pub struct AuthSession<H> {
+    base_url: Arc<str>,
+    omadac_id: String,
+    client_id: String,
+    csrf_token: String,
+    session_id: String,
+    http: H,
+}
+
+impl<H: fmt::Debug> fmt::Debug for AuthSession<H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("base_url", &self.base_url)
+            .field("omadac_id", &self.omadac_id)
+            .field("client_id", &self.client_id)
+            .field("csrf_token", &"<redacted>")
+            .field("session_id", &"<redacted>")
+            .field("http", &self.http)
+            .finish()
+    }
+}
+
+impl<H: HttpClient> AuthSession<H> {
     /// The CSRF token issued by the login endpoint.
     #[must_use]
     pub fn csrf_token(&self) -> &str {
@@ -463,9 +552,22 @@ impl AuthSession {
         &self.session_id
     }
 
+    /// Returns a reference to the underlying [`HttpClient`].
+    #[must_use]
+    pub fn http_client(&self) -> &H {
+        &self.http
+    }
+
+    /// Consumes the session and returns the underlying [`HttpClient`].
+    #[must_use]
+    pub fn into_http_client(self) -> H {
+        self.http
+    }
+
     /// Requests an authorization code from the Omada controller.
     ///
-    /// The returned code can be passed to [`OmadaClient::with_authorization_code`].
+    /// The returned code can be passed to
+    /// [`ClientBuilder::with_authorization_code`].
     ///
     /// # Errors
     ///
@@ -492,16 +594,55 @@ impl AuthSession {
 
 /// Async client for the TP-Link Omada Open API.
 ///
-/// Holds a base URL, `omadacId`, and an authenticated HTTP session. The client
-/// transparently refreshes its access token before it expires.
-#[derive(Debug)]
-pub struct OmadaClient {
-    base_url: String,
-    omadac_id: String,
-    client_id: String,
-    client_secret: String,
-    http: reqwest::Client,
+/// Holds a base URL, `omadacId`, and an authenticated HTTP session backed by
+/// any [`HttpClient`] implementation (defaulting to [`reqwest::Client`] when
+/// the `reqwest` feature is enabled). The client transparently refreshes its
+/// access token before it expires and is cheap to [`Clone`] when `H: Clone`
+/// (clones share the same token state and connection pool).
+#[cfg(feature = "reqwest")]
+#[derive(Clone)]
+pub struct OmadaClient<H = reqwest::Client> {
+    base_url: Arc<str>,
+    omadac_id: Arc<str>,
+    client_id: Arc<str>,
+    client_secret: Arc<str>,
+    grant: AuthGrant,
+    http: H,
     token: Arc<RwLock<TokenState>>,
+    refresh_lock: Arc<AsyncMutex<()>>,
+}
+
+/// Async client for the TP-Link Omada Open API.
+///
+/// Holds a base URL, `omadacId`, and an authenticated HTTP session backed by
+/// any [`HttpClient`] implementation. The client transparently refreshes its
+/// access token before it expires and is cheap to [`Clone`] when `H: Clone`
+/// (clones share the same token state and connection pool).
+#[cfg(not(feature = "reqwest"))]
+#[derive(Clone)]
+pub struct OmadaClient<H> {
+    base_url: Arc<str>,
+    omadac_id: Arc<str>,
+    client_id: Arc<str>,
+    client_secret: Arc<str>,
+    grant: AuthGrant,
+    http: H,
+    token: Arc<RwLock<TokenState>>,
+    refresh_lock: Arc<AsyncMutex<()>>,
+}
+
+impl<H: fmt::Debug> fmt::Debug for OmadaClient<H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OmadaClient")
+            .field("base_url", &self.base_url)
+            .field("omadac_id", &self.omadac_id)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("grant", &self.grant)
+            .field("http", &self.http)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Normalizes a MAC address string to the `AA-BB-CC-DD-EE-FF` format required
@@ -520,7 +661,7 @@ fn format_mac<'a>(s: &str, buf: &'a mut [u8; 17]) -> &'a str {
         if i < 17 {
             buf[i] = h;
             i += 1;
-            if i < 17 && (i + 1) % 3 == 0 {
+            if i < 17 && (i + 1).is_multiple_of(3) {
                 buf[i] = b'-';
                 i += 1;
             }
@@ -529,8 +670,13 @@ fn format_mac<'a>(s: &str, buf: &'a mut [u8; 17]) -> &'a str {
             break;
         }
     }
-    // All bytes written are printable ASCII.
-    unsafe { std::str::from_utf8_unchecked(buf) }
+    let len = if i > 0 && buf[i - 1] == b'-' {
+        i - 1
+    } else {
+        i
+    };
+    // All bytes written are ASCII hex digits and '-'.
+    std::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 /// Default page size used by the streaming pagination helpers.
@@ -539,11 +685,43 @@ fn format_mac<'a>(s: &str, buf: &'a mut [u8; 17]) -> &'a str {
 /// `*_page` methods directly.
 const PAGE_SIZE: u32 = 100;
 
-impl OmadaClient {
+/// Builds a lazy auto-paginating [`BoxStream`] from a 1-based page fetcher
+/// returning `(total_rows, page_items)`.
+fn paginate<'a, T, F, Fut>(fetch_page: F) -> BoxStream<'a, Result<T>>
+where
+    T: Send + 'a,
+    F: Fn(u32) -> Fut + Send + 'a,
+    Fut: Future<Output = Result<(i64, Vec<T>)>> + Send + 'a,
+{
+    futures_util::stream::try_unfold(
+        (Some(1u32), VecDeque::<T>::new(), fetch_page),
+        |(next_page, mut buf, fetch_page)| async move {
+            if let Some(item) = buf.pop_front() {
+                return Ok(Some((item, (next_page, buf, fetch_page))));
+            }
+            let Some(page_num) = next_page else {
+                return Ok(None);
+            };
+            let (total_rows, data) = fetch_page(page_num).await?;
+            let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
+            let next = (fetched < total_rows).then_some(page_num + 1);
+            let mut new_buf: VecDeque<T> = data.into();
+            match new_buf.pop_front() {
+                Some(item) => Ok(Some((item, (next, new_buf, fetch_page)))),
+                None => Ok(None),
+            }
+        },
+    )
+    .boxed()
+}
+
+#[cfg(feature = "reqwest")]
+impl OmadaClient<reqwest::Client> {
     // ── Builder ───────────────────────────────────────────────────────────────
 
-    /// Returns a [`ClientBuilder`] for configuring the client before
-    /// authentication (e.g. to disable TLS certificate verification).
+    /// Returns a [`ClientBuilder`] for configuring the default `reqwest`
+    /// client before authentication (e.g. to disable TLS certificate
+    /// verification).
     #[must_use]
     pub fn builder() -> ClientBuilder {
         ClientBuilder::new()
@@ -555,7 +733,8 @@ impl OmadaClient {
     /// client.
     ///
     /// For advanced configuration (e.g. disabling TLS certificate verification)
-    /// use [`OmadaClient::builder`] instead.
+    /// use [`OmadaClient::builder`] instead. To bring your own HTTP client, use
+    /// [`OmadaClient::with_http_client`].
     ///
     /// # Errors
     ///
@@ -579,7 +758,8 @@ impl OmadaClient {
     /// [`OmadaClient::login`] followed by [`AuthSession::authorize_code`].
     ///
     /// For advanced configuration (e.g. disabling TLS certificate verification)
-    /// use [`OmadaClient::builder`] instead.
+    /// use [`OmadaClient::builder`] instead. To bring your own HTTP client, use
+    /// [`OmadaClient::with_http_client`].
     ///
     /// # Errors
     ///
@@ -605,7 +785,8 @@ impl OmadaClient {
     /// URL is configured on the Open API application.
     ///
     /// For advanced configuration (e.g. disabling TLS certificate verification)
-    /// use [`OmadaClient::builder`] instead.
+    /// use [`OmadaClient::builder`] instead. To bring your own HTTP client, use
+    /// [`OmadaClient::with_http_client`].
     ///
     /// # Errors
     ///
@@ -621,36 +802,83 @@ impl OmadaClient {
             .login(base_url, omadac_id, client_id, username, password)
             .await
     }
+}
+
+impl<H: HttpClient> OmadaClient<H> {
+    /// Returns a [`ClientBuilder`] backed by a caller-supplied [`HttpClient`].
+    ///
+    /// Use this to reuse an existing HTTP client (e.g. a custom `hyper` /
+    /// `hyper-util` client or middleware wrapper) with its existing TLS
+    /// configuration and connection pool.
+    #[must_use]
+    pub fn with_http_client(http: H) -> ClientBuilder<H> {
+        ClientBuilder::with_http_client(http)
+    }
+
+    /// Returns a reference to the underlying [`HttpClient`].
+    #[must_use]
+    pub fn http_client(&self) -> &H {
+        &self.http
+    }
 
     // ── Token management ──────────────────────────────────────────────────────
 
-    /// Refreshes the access token using the stored refresh token.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the HTTP request fails, the refresh token has
-    /// expired, or the API returns a non-zero error code.
-    pub(crate) async fn refresh_token(&self) -> Result<()> {
+    /// Fetches a fresh token, falling back to the `client_credentials` grant if
+    /// the refresh token is rejected by the API on a client-credentials client.
+    async fn fetch_fresh_token(&self) -> Result<TokenState> {
         let refresh = self
             .token
             .read()
             .expect("token lock poisoned")
             .refresh_token
             .clone();
-        let new_state = Self::fetch_refresh_token(
+
+        match Self::fetch_refresh_token(
             &self.http,
             &self.base_url,
             &self.client_id,
             &self.client_secret,
             &refresh,
         )
-        .await?;
+        .await
+        {
+            Ok(state) => Ok(state),
+            Err(Error::Api { .. }) if self.grant == AuthGrant::ClientCredentials => {
+                Self::fetch_client_credentials_token(
+                    &self.http,
+                    &self.base_url,
+                    &self.omadac_id,
+                    &self.client_id,
+                    &self.client_secret,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Refreshes the access token using the stored refresh token (falling back
+    /// to re-authentication for client-credentials clients if the refresh token
+    /// has expired).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails, the refresh token has
+    /// expired (for authorization-code clients), or the API returns a non-zero
+    /// error code.
+    #[cfg(test)]
+    pub(crate) async fn refresh_token(&self) -> Result<()> {
+        let _guard = self.refresh_lock.lock().await;
+        let new_state = self.fetch_fresh_token().await?;
         *self.token.write().expect("token lock poisoned") = new_state;
         Ok(())
     }
 
     /// Returns a valid access token, refreshing it automatically when it is
     /// close to expiry.
+    ///
+    /// Concurrent callers arriving at an expired token are serialized so only
+    /// one refresh request is sent over the network.
     ///
     /// # Errors
     ///
@@ -662,10 +890,19 @@ impl OmadaClient {
                 return Ok(Arc::clone(&state.access_token));
             }
         }
-        self.refresh_token().await?;
-        Ok(Arc::clone(
-            &self.token.read().expect("token lock poisoned").access_token,
-        ))
+        let _guard = self.refresh_lock.lock().await;
+        // Re-check after acquiring the refresh lock: another task may have
+        // refreshed the token while we were waiting.
+        {
+            let state = self.token.read().expect("token lock poisoned");
+            if Instant::now() < state.expires_at {
+                return Ok(Arc::clone(&state.access_token));
+            }
+        }
+        let new_state = self.fetch_fresh_token().await?;
+        let access = Arc::clone(&new_state.access_token);
+        *self.token.write().expect("token lock poisoned") = new_state;
+        Ok(access)
     }
 
     // ── API methods ───────────────────────────────────────────────────────────
@@ -707,8 +944,8 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`Site`] visible to the
-    /// authenticated principal.
+    /// Returns a [`futures_util::Stream`] that yields every [`Site`] visible to
+    /// the authenticated principal.
     ///
     /// Pass `search_key` to filter results by site name.
     ///
@@ -727,34 +964,13 @@ impl OmadaClient {
     /// ```
     pub fn sites(&self, search_key: Option<String>) -> BoxStream<'_, Result<Site>> {
         let search_key: Option<Arc<str>> = search_key.map(Arc::from);
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<Site>::new()),
-            move |(next_page, mut buf)| {
-                let key = search_key.clone();
-                async move {
-                    // Yield buffered items before fetching a new page.
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self.sites_page(page_num, PAGE_SIZE, key.as_deref()).await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<Site> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let key = search_key.clone();
+            async move {
+                let page = self.sites_page(page_num, PAGE_SIZE, key.as_deref()).await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     // ── WLAN group methods ────────────────────────────────────────────────────
@@ -1119,14 +1335,13 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`Ssid`] for the given site WLAN
-    /// group.
+    /// Returns a [`futures_util::Stream`] that yields every [`Ssid`] for the
+    /// given site WLAN group.
     ///
     /// The stream is lazy: network requests are only made as the consumer polls
     /// for more items. Dropping the stream early stops further requests.
     ///
     /// Items are `Result<Ssid>`; the stream terminates after the first error.
-    #[must_use]
     pub fn ssids(
         &self,
         site_id: impl Into<String>,
@@ -1134,36 +1349,16 @@ impl OmadaClient {
     ) -> BoxStream<'_, Result<Ssid>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
         let wlan_id: Arc<str> = Arc::from(wlan_id.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<Ssid>::new()),
-            move |(next_page, mut buf)| {
-                let site_id = site_id.clone();
-                let wlan_id = wlan_id.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .ssids_page(&site_id, &wlan_id, page_num, PAGE_SIZE)
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<Ssid> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let site_id = site_id.clone();
+            let wlan_id = wlan_id.clone();
+            async move {
+                let page = self
+                    .ssids_page(&site_id, &wlan_id, page_num, PAGE_SIZE)
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     /// Creates a new SSID in the given site WLAN group.
@@ -1779,15 +1974,14 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`ApVlanSummary`] for an AP's
-    /// ports.
+    /// Returns a [`futures_util::Stream`] that yields every [`ApVlanSummary`]
+    /// for an AP's ports.
     ///
     /// The stream is lazy: network requests are only made as the consumer polls
     /// for more items. Dropping the stream early stops further requests.
     ///
     /// Items are `Result<ApVlanSummary>`; the stream terminates after the first
     /// error.
-    #[must_use]
     pub fn ap_port_vlans(
         &self,
         site_id: impl Into<String>,
@@ -1795,36 +1989,16 @@ impl OmadaClient {
     ) -> BoxStream<'_, Result<ApVlanSummary>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
         let ap_mac: Arc<str> = Arc::from(ap_mac.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<ApVlanSummary>::new()),
-            move |(next_page, mut buf)| {
-                let site_id = site_id.clone();
-                let ap_mac = ap_mac.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .ap_port_vlans_page(&site_id, &ap_mac, page_num, PAGE_SIZE)
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<ApVlanSummary> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let site_id = site_id.clone();
+            let ap_mac = ap_mac.clone();
+            async move {
+                let page = self
+                    .ap_port_vlans_page(&site_id, &ap_mac, page_num, PAGE_SIZE)
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     /// Returns the bridge pairing window result for an AP.
@@ -3169,8 +3343,8 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`DeviceInfo`] for the given
-    /// site.
+    /// Returns a [`futures_util::Stream`] that yields every [`DeviceInfo`] for
+    /// the given site.
     ///
     /// Pass `params` to apply optional search, sort, and filter criteria.
     ///
@@ -3179,43 +3353,22 @@ impl OmadaClient {
     ///
     /// Items are `Result<DeviceInfo>`; the stream terminates after the first
     /// error.
-    #[must_use]
     pub fn devices(
         &self,
         site_id: impl Into<String>,
         params: Option<DeviceListParams>,
     ) -> BoxStream<'_, Result<DeviceInfo>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<DeviceInfo>::new()),
-            move |(next_page, mut buf)| {
-                let params = params.clone();
-                let site_id = site_id.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .devices_page(&site_id, page_num, PAGE_SIZE, params.as_ref())
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<DeviceInfo> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let params = params.clone();
+            let site_id = site_id.clone();
+            async move {
+                let page = self
+                    .devices_page(&site_id, page_num, PAGE_SIZE, params.as_ref())
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     // ── LAN network methods ───────────────────────────────────────────────────
@@ -3255,46 +3408,25 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`LanNetwork`] for the given
-    /// site.
+    /// Returns a [`futures_util::Stream`] that yields every [`LanNetwork`] for
+    /// the given site.
     ///
     /// The stream is lazy: network requests are only made as the consumer
     /// polls for more items. Dropping the stream early stops further requests.
     ///
     /// Items are `Result<LanNetwork>`; the stream terminates after the first
     /// error.
-    #[must_use]
     pub fn lan_networks(&self, site_id: impl Into<String>) -> BoxStream<'_, Result<LanNetwork>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<LanNetwork>::new()),
-            move |(next_page, mut buf)| {
-                let site_id = site_id.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .lan_networks_page(&site_id, page_num, PAGE_SIZE)
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<LanNetwork> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let site_id = site_id.clone();
+            async move {
+                let page = self
+                    .lan_networks_page(&site_id, page_num, PAGE_SIZE)
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     // ── LAN profile methods ───────────────────────────────────────────────────
@@ -3329,46 +3461,25 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`LanProfile`] for the given
-    /// site.
+    /// Returns a [`futures_util::Stream`] that yields every [`LanProfile`] for
+    /// the given site.
     ///
     /// The stream is lazy: network requests are only made as the consumer polls
     /// for more items. Dropping the stream early stops further requests.
     ///
     /// Items are `Result<LanProfile>`; the stream terminates after the first
     /// error.
-    #[must_use]
     pub fn lan_profiles(&self, site_id: impl Into<String>) -> BoxStream<'_, Result<LanProfile>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<LanProfile>::new()),
-            move |(next_page, mut buf)| {
-                let site_id = site_id.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .lan_profiles_page(&site_id, page_num, PAGE_SIZE)
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<LanProfile> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let site_id = site_id.clone();
+            async move {
+                let page = self
+                    .lan_profiles_page(&site_id, page_num, PAGE_SIZE)
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     /// Creates a new LAN profile in the given site.
@@ -3648,8 +3759,8 @@ impl OmadaClient {
             .into_result()
     }
 
-    /// Returns a [`Stream`] that yields every [`SwitchNetwork`] for the given
-    /// switch.
+    /// Returns a [`futures_util::Stream`] that yields every [`SwitchNetwork`]
+    /// for the given switch.
     ///
     /// `switch_mac` is the MAC address of the switch in any common format
     /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
@@ -3659,7 +3770,6 @@ impl OmadaClient {
     ///
     /// Items are `Result<SwitchNetwork>`; the stream terminates after the
     /// first error.
-    #[must_use]
     pub fn switch_networks(
         &self,
         site_id: impl Into<String>,
@@ -3667,36 +3777,16 @@ impl OmadaClient {
     ) -> BoxStream<'_, Result<SwitchNetwork>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
         let switch_mac: Arc<str> = Arc::from(switch_mac.into());
-        futures_util::stream::try_unfold(
-            (Some(1u32), VecDeque::<SwitchNetwork>::new()),
-            move |(next_page, mut buf)| {
-                let site_id = site_id.clone();
-                let switch_mac = switch_mac.clone();
-                async move {
-                    if let Some(item) = buf.pop_front() {
-                        return Ok(Some((item, (next_page, buf))));
-                    }
-                    let Some(page_num) = next_page else {
-                        return Ok(None);
-                    };
-                    let page = self
-                        .switch_networks_page(&site_id, &switch_mac, page_num, PAGE_SIZE)
-                        .await?;
-                    let fetched = i64::from(page_num) * i64::from(PAGE_SIZE);
-                    let next = if fetched < page.total_rows {
-                        Some(page_num + 1)
-                    } else {
-                        None
-                    };
-                    let mut new_buf: VecDeque<SwitchNetwork> = page.data.into();
-                    match new_buf.pop_front() {
-                        Some(item) => Ok(Some((item, (next, new_buf)))),
-                        None => Ok(None),
-                    }
-                }
-            },
-        )
-        .boxed()
+        paginate(move |page_num| {
+            let site_id = site_id.clone();
+            let switch_mac = switch_mac.clone();
+            async move {
+                let page = self
+                    .switch_networks_page(&site_id, &switch_mac, page_num, PAGE_SIZE)
+                    .await?;
+                Ok((page.total_rows, page.data))
+            }
+        })
     }
 
     /// Modifies the VLAN interface configuration of a switch network.
@@ -3734,7 +3824,7 @@ impl OmadaClient {
     }
 
     async fn fetch_client_credentials_token(
-        http: &reqwest::Client,
+        http: &H,
         base_url: &str,
         omadac_id: &str,
         client_id: &str,
@@ -3755,7 +3845,7 @@ impl OmadaClient {
     }
 
     async fn fetch_auth_code_token(
-        http: &reqwest::Client,
+        http: &H,
         base_url: &str,
         client_id: &str,
         client_secret: &str,
@@ -3775,7 +3865,7 @@ impl OmadaClient {
     }
 
     async fn fetch_refresh_token(
-        http: &reqwest::Client,
+        http: &H,
         base_url: &str,
         client_id: &str,
         client_secret: &str,
@@ -3800,7 +3890,7 @@ impl OmadaClient {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, feature = "reqwest"))]
 mod tests {
     use super::*;
     use wiremock::{
@@ -5626,17 +5716,7 @@ mod tests {
                     rate5g_ctrl_enable: false,
                     lower_density2g: Some(6.0),
                     higher_density2g: Some(54),
-                    cck_rates_disable: None,
-                    client_rates_require2g: None,
-                    send_beacons2g: None,
-                    lower_density5g: None,
-                    higher_density5g: None,
-                    client_rates_require5g: None,
-                    send_beacons5g: None,
-                    manage_rate_control2g_enable: None,
-                    manage_rate_control2g: None,
-                    manage_rate_control5g_enable: None,
-                    manage_rate_control5g: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -6701,55 +6781,7 @@ mod tests {
         let body = SwitchPortConfig {
             name: Some("Uplink".to_owned()),
             disable: Some(false),
-            profile_id: None,
-            profile_override_enable: None,
-            profile_vlan_override_enable: None,
-            tag_ids: None,
-            native_network_id: None,
-            native_bridge_vlan: None,
-            network_tags_setting: None,
-            tag_network_ids: None,
-            untag_network_ids: None,
-            voice_network_enable: None,
-            voice_network_id: None,
-            voice_bridge_vlan: None,
-            voice_dscp_enable: None,
-            voice_dscp: None,
-            port_alert_enable: None,
-            fec_mode: None,
-            fec_link_peer_apply_enable: None,
-            link_speed: None,
-            duplex: None,
-            igmp_snooping_enable: None,
-            band_width_ctrl_type: None,
-            band_ctrl: None,
-            storm_ctrl: None,
-            spanning_tree_enable: None,
-            spanning_tree_setting: None,
-            loopback_detect_enable: None,
-            loopback_detect_vlan_based_enable: None,
-            igmp_fast_leave_enable: None,
-            mld_fast_leave_enable: None,
-            dhcp_snoop_enable: None,
-            arp_detect_enable: None,
-            impbs: None,
-            port_isolation_enable: None,
-            eee_enable: None,
-            flow_control_enable: None,
-            fast_leave_enable: None,
-            dhcp_l2_relay_settings: None,
-            dot1p_priority: None,
-            trust_mode: None,
-            qos_queue_enable: None,
-            queue_id: None,
-            operation: None,
-            mirrored_ports: None,
-            mirrored_lags: None,
-            lag_setting: None,
-            dot1x: None,
-            poe: None,
-            lldp_med_enable: None,
-            topo_notify_enable: None,
+            ..Default::default()
         };
 
         client
@@ -6792,57 +6824,8 @@ mod tests {
                 .unwrap();
 
         let body = SwitchPortConfig {
-            name: None,
             disable: Some(true),
-            profile_id: None,
-            profile_override_enable: None,
-            profile_vlan_override_enable: None,
-            tag_ids: None,
-            native_network_id: None,
-            native_bridge_vlan: None,
-            network_tags_setting: None,
-            tag_network_ids: None,
-            untag_network_ids: None,
-            voice_network_enable: None,
-            voice_network_id: None,
-            voice_bridge_vlan: None,
-            voice_dscp_enable: None,
-            voice_dscp: None,
-            port_alert_enable: None,
-            fec_mode: None,
-            fec_link_peer_apply_enable: None,
-            link_speed: None,
-            duplex: None,
-            igmp_snooping_enable: None,
-            band_width_ctrl_type: None,
-            band_ctrl: None,
-            storm_ctrl: None,
-            spanning_tree_enable: None,
-            spanning_tree_setting: None,
-            loopback_detect_enable: None,
-            loopback_detect_vlan_based_enable: None,
-            igmp_fast_leave_enable: None,
-            mld_fast_leave_enable: None,
-            dhcp_snoop_enable: None,
-            arp_detect_enable: None,
-            impbs: None,
-            port_isolation_enable: None,
-            eee_enable: None,
-            flow_control_enable: None,
-            fast_leave_enable: None,
-            dhcp_l2_relay_settings: None,
-            dot1p_priority: None,
-            trust_mode: None,
-            qos_queue_enable: None,
-            queue_id: None,
-            operation: None,
-            mirrored_ports: None,
-            mirrored_lags: None,
-            lag_setting: None,
-            dot1x: None,
-            poe: None,
-            lldp_med_enable: None,
-            topo_notify_enable: None,
+            ..Default::default()
         };
 
         let err = client
@@ -7316,5 +7299,562 @@ mod tests {
             Error::Api { error_code, .. } => assert_eq!(error_code, -39700),
             other => panic!("expected Error::Api, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod http_client_tests {
+    use std::error::Error as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use futures_util::TryStreamExt as _;
+    use http::{HeaderValue, Request, Response};
+    use http_body_util::{BodyExt as _, Full};
+    use hyper_util::{
+        client::legacy::{connect::HttpConnector, Client as HyperLegacyClient},
+        rt::TokioExecutor,
+    };
+    use wiremock::{
+        matchers::{body_partial_json, header, method, path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    use super::*;
+
+    const CLIENT_ID: &str = "29f2fdbeb5a84d50b9b1cdd08cd1a3ff";
+    const CLIENT_SECRET: &str = "cf6b13af0dd045628c9f05f088eb5493";
+    const OMADAC_ID: &str = "de382a0e78f4deb681f3128c3e75dbd1";
+
+    fn token_body(access: &str, refresh: &str) -> serde_json::Value {
+        serde_json::json!({
+            "errorCode": 0,
+            "msg": "Open API Get Access Token successfully.",
+            "result": {
+                "accessToken": access,
+                "tokenType": "bearer",
+                "expiresIn": 7200,
+                "refreshToken": refresh
+            }
+        })
+    }
+
+    /// Example custom wrapper around `hyper_util::client::legacy::Client` that
+    /// injects a custom header and counts requests.
+    #[derive(Debug)]
+    struct CustomHyperWrapper {
+        inner: HyperLegacyClient<HttpConnector, Full<Bytes>>,
+        request_count: AtomicUsize,
+    }
+
+    impl CustomHyperWrapper {
+        fn new() -> Self {
+            Self {
+                inner: HyperLegacyClient::builder(TokioExecutor::new()).build_http(),
+                request_count: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum WrapperError {
+        #[error("hyper error: {0}")]
+        Hyper(#[from] hyper_util::client::legacy::Error),
+        #[error("body error: {0}")]
+        Body(String),
+    }
+
+    impl HttpClient for CustomHyperWrapper {
+        type Error = WrapperError;
+
+        async fn send(
+            &self,
+            mut request: Request<Bytes>,
+        ) -> std::result::Result<Response<Bytes>, Self::Error> {
+            self.request_count.fetch_add(1, Ordering::Relaxed);
+            request
+                .headers_mut()
+                .insert("x-custom-wrapper", HeaderValue::from_static("enabled"));
+
+            let resp = self.inner.request(request.map(Full::new)).await?;
+            let (parts, body) = resp.into_parts();
+            let bytes = body
+                .collect()
+                .await
+                .map_err(|e| WrapperError::Body(e.to_string()))?
+                .to_bytes();
+            Ok(Response::from_parts(parts, bytes))
+        }
+    }
+
+    /// A custom wrapper around `hyper_util::client::legacy::Client` shared via
+    /// `Arc` works for client credentials, query encoding, and streaming pages.
+    #[tokio::test]
+    async fn custom_hyper_wrapper_in_arc_executes_requests() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .and(header("x-custom-wrapper", "enabled"))
+            .and(header("content-type", "application/json"))
+            .and(body_partial_json(serde_json::json!({
+                "omadacId": OMADAC_ID,
+                "client_id": CLIENT_ID,
+                "client_secret": CLIENT_SECRET
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-custom", "RT-custom")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/openapi/v1/{OMADAC_ID}/sites")))
+            .and(header("authorization", "AccessToken=AT-custom"))
+            .and(header("x-custom-wrapper", "enabled"))
+            .and(query_param("page", "1"))
+            .and(query_param("pageSize", "100"))
+            .and(query_param("searchKey", "HQ North"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": {
+                    "totalRows": 1,
+                    "currentPage": 1,
+                    "currentSize": 1,
+                    "data": [{ "siteId": "site-1", "name": "HQ North" }]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let shared = Arc::new(CustomHyperWrapper::new());
+        let client = OmadaClient::with_http_client(Arc::clone(&shared))
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap();
+
+        let sites: Vec<Site> = client
+            .sites(Some("HQ North".to_owned()))
+            .try_collect()
+            .await
+            .unwrap();
+
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].site_id, "site-1");
+        assert_eq!(sites[0].name, "HQ North");
+        assert_eq!(shared.request_count.load(Ordering::Relaxed), 2);
+    }
+
+    /// Full authorization-code flow and token refresh using a custom wrapper
+    /// without cloning it (reusing via `AuthSession::into_http_client`).
+    #[tokio::test]
+    async fn custom_hyper_wrapper_auth_code_and_refresh_flow() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/login"))
+            .and(query_param("client_id", CLIENT_ID))
+            .and(query_param("omadac_id", OMADAC_ID))
+            .and(header("x-custom-wrapper", "enabled"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": { "csrfToken": "csrf-1", "sessionId": "sess-1" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/code"))
+            .and(query_param("response_type", "code"))
+            .and(header("csrf-token", "csrf-1"))
+            .and(header("cookie", "TPOMADA_SESSIONID=sess-1"))
+            .and(header("x-custom-wrapper", "enabled"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": "auth-code-123"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "authorization_code"))
+            .and(query_param("code", "auth-code-123"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-code", "RT-code")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "refresh_token"))
+            .and(query_param("refresh_token", "RT-code"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-refreshed", "RT-2")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let wrapper = CustomHyperWrapper::new();
+        let session = OmadaClient::with_http_client(wrapper)
+            .login(server.uri(), OMADAC_ID, CLIENT_ID, "admin", "secret")
+            .await
+            .unwrap();
+        let code = session.authorize_code().await.unwrap();
+        assert_eq!(code, "auth-code-123");
+
+        let client = OmadaClient::with_http_client(session.into_http_client())
+            .with_authorization_code(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET, &code)
+            .await
+            .unwrap();
+
+        client.refresh_token().await.unwrap();
+        assert_eq!(client.http_client().request_count.load(Ordering::Relaxed), 4);
+    }
+
+    /// Errors returned by a custom `HttpClient` surface as `Error::Http` and
+    /// preserve the original error as `Error::source()`.
+    #[tokio::test]
+    async fn custom_http_client_error_preserves_source() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("synthetic transport failure")]
+        struct FailingError;
+
+        #[derive(Debug)]
+        struct FailingClient;
+
+        impl HttpClient for FailingClient {
+            type Error = FailingError;
+
+            async fn send(
+                &self,
+                _request: Request<Bytes>,
+            ) -> std::result::Result<Response<Bytes>, Self::Error> {
+                Err(FailingError)
+            }
+        }
+
+        let err = OmadaClient::with_http_client(FailingClient)
+            .with_client_credentials("http://127.0.0.1:1", OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap_err();
+
+        match &err {
+            Error::Http(_) => {
+                let src = err.source().expect("Error::Http should have a source");
+                assert!(src.downcast_ref::<FailingError>().is_some());
+            }
+            other => panic!("expected Error::Http, got {other:?}"),
+        }
+    }
+
+    /// Built-in `HttpClient` implementation for `hyper_util::client::legacy::Client`.
+    #[cfg(feature = "hyper-util")]
+    #[tokio::test]
+    async fn hyper_util_legacy_client_works_directly() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-hyper", "RT-hyper")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/openapi/v1/{OMADAC_ID}/sites/site-1/wireless-network/wlans"
+            )))
+            .and(header("authorization", "AccessToken=AT-hyper"))
+            .and(header("content-type", "application/json"))
+            .and(body_partial_json(serde_json::json!({
+                "name": "Guest",
+                "clone": false
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("DELETE"))
+            .and(path(format!(
+                "/openapi/v1/{OMADAC_ID}/sites/site-1/wireless-network/wlans/wlan-1"
+            )))
+            .and(header("authorization", "AccessToken=AT-hyper"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let hyper_client: HyperLegacyClient<HttpConnector, Full<Bytes>> =
+            HyperLegacyClient::builder(TokioExecutor::new()).build_http();
+
+        let client = OmadaClient::with_http_client(hyper_client)
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap();
+
+        client
+            .create_wlan_group(
+                "site-1",
+                &CreateWlanGroupRequest {
+                    name: "Guest".to_owned(),
+                    clone: false,
+                    cloned_wlan_id: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        client.delete_wlan_group("site-1", "wlan-1").await.unwrap();
+    }
+
+    /// Trailing slashes on `base_url` are trimmed so paths do not contain `//`.
+    #[tokio::test]
+    async fn base_url_trailing_slashes_are_trimmed() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-slash", "RT-slash")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let url_with_slashes = format!("{}///", server.uri());
+        let client = OmadaClient::with_http_client(CustomHyperWrapper::new())
+            .with_client_credentials(url_with_slashes, OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap();
+
+        assert_eq!(client.base_url.as_ref(), server.uri());
+    }
+
+    /// Non-2xx responses with non-JSON bodies surface as `Error::HttpStatus`.
+    #[tokio::test]
+    async fn non_json_http_error_returns_http_status() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .respond_with(
+                ResponseTemplate::new(502).set_body_string("<html>502 Bad Gateway</html>"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let err = OmadaClient::with_http_client(CustomHyperWrapper::new())
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap_err();
+
+        match err {
+            Error::HttpStatus { status, body } => {
+                assert_eq!(status, http::StatusCode::BAD_GATEWAY);
+                assert!(body.contains("502 Bad Gateway"));
+            }
+            other => panic!("expected Error::HttpStatus, got {other:?}"),
+        }
+    }
+
+    /// `format_mac` handles valid MACs in multiple formats and short/malformed
+    /// inputs without trailing NUL bytes or trailing dashes.
+    #[test]
+    fn format_mac_handles_valid_and_short_inputs() {
+        let mut buf = [0u8; 17];
+        assert_eq!(
+            format_mac("aa:bb:cc:dd:ee:ff", &mut buf),
+            "AA-BB-CC-DD-EE-FF"
+        );
+        assert_eq!(format_mac("aabbccddeeff", &mut buf), "AA-BB-CC-DD-EE-FF");
+        assert_eq!(
+            format_mac("AA-BB-CC-DD-EE-FF", &mut buf),
+            "AA-BB-CC-DD-EE-FF"
+        );
+
+        let mut short_buf = [0u8; 17];
+        assert_eq!(format_mac("ab:cd", &mut short_buf), "AB-CD");
+        assert!(!format_mac("ab:cd", &mut short_buf).contains('\0'));
+
+        let mut empty_buf = [0u8; 17];
+        assert_eq!(format_mac("", &mut empty_buf), "");
+    }
+
+    /// `Debug` implementations on `OmadaClient` and `AuthSession` redact secrets.
+    #[tokio::test]
+    async fn debug_redacts_secrets() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": 0,
+                "msg": "Success.",
+                "result": { "csrfToken": "SUPER_CSRF_SECRET", "sessionId": "SUPER_SESSION_ID" }
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(token_body("SUPER_ACCESS_TOKEN", "SUPER_REFRESH_TOKEN")),
+            )
+            .mount(&server)
+            .await;
+
+        let session = OmadaClient::with_http_client(CustomHyperWrapper::new())
+            .login(server.uri(), OMADAC_ID, CLIENT_ID, "admin", "pw")
+            .await
+            .unwrap();
+        let session_dbg = format!("{session:?}");
+        assert!(!session_dbg.contains("SUPER_CSRF_SECRET"));
+        assert!(!session_dbg.contains("SUPER_SESSION_ID"));
+        assert!(session_dbg.contains("<redacted>"));
+
+        let client = OmadaClient::with_http_client(session.into_http_client())
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, "SUPER_CLIENT_SECRET")
+            .await
+            .unwrap();
+        let client_dbg = format!("{client:?}");
+        assert!(!client_dbg.contains("SUPER_CLIENT_SECRET"));
+        assert!(!client_dbg.contains("SUPER_ACCESS_TOKEN"));
+        assert!(!client_dbg.contains("SUPER_REFRESH_TOKEN"));
+        assert!(client_dbg.contains("<redacted>"));
+    }
+
+    /// Concurrent callers arriving at an expired token trigger only a single
+    /// refresh request, and `Clone` shares the refreshed token state.
+    #[tokio::test]
+    async fn concurrent_token_refresh_is_serialized_and_shared_across_clones() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-initial", "RT-initial")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "refresh_token"))
+            .and(query_param("refresh_token", "RT-initial"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(25))
+                    .set_body_json(token_body("AT-singleflight", "RT-2")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = OmadaClient::with_http_client(Arc::new(CustomHyperWrapper::new()))
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap();
+        let clone = client.clone();
+
+        // Force token expiry.
+        client.token.write().unwrap().expires_at = Instant::now() - Duration::from_secs(1);
+
+        let (t1, t2, t3, t4) = futures_util::future::join4(
+            client.valid_access_token(),
+            clone.valid_access_token(),
+            client.valid_access_token(),
+            clone.valid_access_token(),
+        )
+        .await;
+
+        assert_eq!(t1.unwrap().as_ref(), "AT-singleflight");
+        assert_eq!(t2.unwrap().as_ref(), "AT-singleflight");
+        assert_eq!(t3.unwrap().as_ref(), "AT-singleflight");
+        assert_eq!(t4.unwrap().as_ref(), "AT-singleflight");
+    }
+
+    /// A `client_credentials` client transparently re-authenticates if its
+    /// refresh token has expired.
+    #[tokio::test]
+    async fn client_credentials_falls_back_to_reauth_when_refresh_rejected() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-1", "RT-expired")),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "refresh_token"))
+            .and(query_param("refresh_token", "RT-expired"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "errorCode": -44113,
+                "msg": "Refresh token expired.",
+                "result": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/openapi/authorize/token"))
+            .and(query_param("grant_type", "client_credentials"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(token_body("AT-reauthed", "RT-fresh")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = OmadaClient::with_http_client(CustomHyperWrapper::new())
+            .with_client_credentials(server.uri(), OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
+            .await
+            .unwrap();
+
+        client.token.write().unwrap().expires_at = Instant::now() - Duration::from_secs(1);
+
+        let token = client.valid_access_token().await.unwrap();
+        assert_eq!(token.as_ref(), "AT-reauthed");
+        assert_eq!(
+            client.token.read().unwrap().refresh_token.as_ref(),
+            "RT-fresh"
+        );
     }
 }
