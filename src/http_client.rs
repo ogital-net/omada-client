@@ -1,11 +1,10 @@
-//! Pluggable HTTP transport abstraction for [`crate::OmadaClient`].
+//! HTTP transports for [`crate::OmadaClient`].
 //!
-//! By default the `reqwest` feature is enabled and [`reqwest::Client`]
-//! implements [`HttpClient`]. To bring your own HTTP client (such as a custom
-//! `hyper` / `hyper-util` wrapper or middleware stack), disable default
-//! features and implement [`HttpClient`] for your type, or enable the optional
-//! `hyper-util` feature for a built-in implementation on
-//! `hyper_util::client::legacy::Client`.
+//! The default `reqwest` feature implements [`HttpClient`] for
+//! [`reqwest::Client`]. For your own client, such as a `hyper` or `hyper-util`
+//! wrapper or a middleware stack, disable default features and implement
+//! [`HttpClient`] for your type. The optional `hyper-util` feature implements
+//! it for `hyper_util::client::legacy::Client`.
 
 use std::{fmt::Display, future::Future, sync::Arc};
 
@@ -24,12 +23,12 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// Async HTTP transport used by [`crate::OmadaClient`] and
 /// [`crate::AuthSession`].
 ///
-/// Built on the standard [`http`] and [`bytes`] vocabulary types so any client
-/// in the `hyper` / `tower` / `reqwest` ecosystem can be plugged in directly.
+/// Requests and responses use the standard [`http`] and [`bytes`] types so
+/// clients built on `hyper`, `tower`, or `reqwest` can use them directly.
 ///
-/// Blanket implementations are provided for `&H`, [`Arc<H>`], and [`Box<H>`],
-/// so you can share a single client instance across your application without
-/// cloning or recreating its connection pool.
+/// The blanket implementations for `&H`, [`Arc<H>`], and [`Box<H>`] let you
+/// share one client across your application without cloning or recreating its
+/// connection pool.
 ///
 /// # Example: implementing for a custom `hyper-util` wrapper
 ///
@@ -94,7 +93,7 @@ impl<H: HttpClient + ?Sized> HttpClient for Box<H> {
     }
 }
 
-// ── Built-in `reqwest::Client` implementation ─────────────────────────────────
+// -- Built-in `reqwest::Client` implementation ---------------------------------
 
 #[cfg(feature = "reqwest")]
 impl HttpClient for reqwest::Client {
@@ -127,7 +126,7 @@ impl HttpClient for reqwest::Client {
     }
 }
 
-// ── Built-in `hyper_util::client::legacy::Client` implementation ──────────────
+// -- Built-in `hyper_util::client::legacy::Client` implementation --------------
 
 /// Error returned by the built-in [`hyper_util::client::legacy::Client`]
 /// [`HttpClient`] implementation.
@@ -170,7 +169,7 @@ where
     }
 }
 
-// ── Internal request builder & trace logging ──────────────────────────────────
+// -- Internal request builder & trace logging ----------------------------------
 
 /// Returns `true` for header names whose values carry credentials or session
 /// tokens and should be redacted in logs.

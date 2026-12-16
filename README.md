@@ -1,8 +1,8 @@
 # omada-client
 
 An async Rust client for the [TP-Link Omada Open API](https://www.tp-link.com/us/support/download/omada-software-controller/).
-Uses [`reqwest`](https://docs.rs/reqwest) by default, or any custom HTTP transport
-implementing [`HttpClient`] (including [`hyper-util`](https://docs.rs/hyper-util)).
+It uses [`reqwest`](https://docs.rs/reqwest) by default. You can also use
+[`hyper-util`](https://docs.rs/hyper-util) or supply your own [`HttpClient`].
 
 ## Installation
 
@@ -11,22 +11,22 @@ implementing [`HttpClient`] (including [`hyper-util`](https://docs.rs/hyper-util
 omada-client = "0.1"
 ```
 
-By default the `serde_json` and `reqwest` features are enabled. To use `sonic-rs`
-instead of `serde_json`:
+The default features are `serde_json` and `reqwest`. To switch to `sonic-rs`
+and keep `reqwest`:
 
 ```toml
 omada-client = { version = "0.1", default-features = false, features = ["sonic-rs", "reqwest"] }
 ```
 
-To omit `reqwest` and bring your own HTTP client (such as a custom `hyper` /
-`hyper-util` wrapper) via [`HttpClient`]:
+If you supply your own [`HttpClient`], such as a `hyper` or `hyper-util`
+wrapper, leave out `reqwest`:
 
 ```toml
 omada-client = { version = "0.1", default-features = false, features = ["serde_json"] }
 ```
 
-Or enable the optional `hyper-util` feature for a built-in [`HttpClient`]
-implementation on `hyper_util::client::legacy::Client`:
+For `hyper_util::client::legacy::Client`, enable the `hyper-util` feature to
+use the built-in [`HttpClient`] implementation:
 
 ```toml
 omada-client = { version = "0.1", default-features = false, features = ["serde_json", "hyper-util"] }
@@ -39,7 +39,8 @@ application registration.
 
 ### Client credentials
 
-Used for server-to-server integrations where a user login is not required.
+Use client credentials for server-to-server integrations that do not need a
+user login.
 
 ```rust,no_run
 #[tokio::main(flavor = "current_thread")]
@@ -59,7 +60,7 @@ async fn main() -> omada_client::Result<()> {
 
 ### Authorization code (via login)
 
-Used when the Omada application is not configured with a redirect URL.
+Use this flow when your Omada application has no redirect URL.
 
 ```rust,no_run
 #[tokio::main(flavor = "current_thread")]
@@ -211,9 +212,10 @@ async fn main() -> omada_client::Result<()> {
 
 ## Logging
 
-Request and response details (URL, headers with credentials redacted, and body)
-are emitted at the `TRACE` log level using the [`log`](https://docs.rs/log)
-crate. Enable them with any `log`-compatible subscriber such as `env_logger`:
+The client uses [`log`](https://docs.rs/log) to record request and response
+details at `TRACE`: URLs, headers, and bodies. It redacts credentials in
+headers. Enable these logs with any `log`-compatible subscriber, such as
+`env_logger`:
 
 ```sh
 RUST_LOG=omada_client=trace cargo run

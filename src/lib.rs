@@ -11,7 +11,7 @@ compile_error!(
     "at least one of the `serde_json`, `sonic-rs`, or `simd-json` features must be enabled"
 );
 
-// ── JSON backend shim ─────────────────────────────────────────────────────────
+// -- JSON backend shim ---------------------------------------------------------
 
 /// Active JSON backend, selected at compile time by the `serde_json`, `sonic-rs`,
 /// or `simd-json` feature flag.
@@ -103,7 +103,7 @@ impl From<reqwest::Error> for Error {
     }
 }
 
-// ── API envelope ──────────────────────────────────────────────────────────────
+// -- API envelope --------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 struct ApiResponse<T> {
@@ -144,7 +144,7 @@ impl<T> ApiResponse<T> {
     }
 }
 
-// ── Request / Response types ──────────────────────────────────────────────────
+// -- Request / Response types --------------------------------------------------
 
 #[derive(Debug, Serialize)]
 struct LoginBody<'a> {
@@ -182,7 +182,7 @@ struct TokenResult {
     refresh_token: String,
 }
 
-// ── Token state ───────────────────────────────────────────────────────────────
+// -- Token state ---------------------------------------------------------------
 
 /// How early to refresh before the token's actual expiry time.
 const TOKEN_EXPIRY_BUFFER: Duration = Duration::from_secs(60);
@@ -223,7 +223,7 @@ fn normalize_base_url(base_url: impl Into<String>) -> Arc<str> {
     Arc::from(raw.trim_end_matches('/'))
 }
 
-// ── ClientBuilder ─────────────────────────────────────────────────────────────
+// -- ClientBuilder -------------------------------------------------------------
 
 /// Default [`reqwest::Client`] builder configuration used by [`ClientBuilder`]
 /// when the `reqwest` feature is enabled.
@@ -308,7 +308,7 @@ impl ClientBuilder<ReqwestBuilder> {
     /// Exchanges an authorization code for an access token and returns a ready
     /// client.
     ///
-    /// The code is obtained either via the login-page redirect or by calling
+    /// Get the code from the login-page redirect or call
     /// [`OmadaClient::login`] followed by [`AuthSession::authorize_code`].
     ///
     /// # Errors
@@ -332,8 +332,7 @@ impl ClientBuilder<ReqwestBuilder> {
     /// Logs in to the Omada controller and returns an [`AuthSession`] that can
     /// be used to obtain an authorization code.
     ///
-    /// This is the first step of the authorization-code flow when no redirect
-    /// URL is configured on the Open API application.
+    /// Start here if the Open API application has no redirect URL.
     ///
     /// # Errors
     ///
@@ -410,7 +409,7 @@ impl<H: HttpClient> ClientBuilder<H> {
     /// Exchanges an authorization code for an access token and returns a ready
     /// client.
     ///
-    /// The code is obtained either via the login-page redirect or by calling
+    /// Get the code from the login-page redirect or call
     /// [`ClientBuilder::login`] followed by [`AuthSession::authorize_code`].
     ///
     /// # Errors
@@ -454,8 +453,7 @@ impl<H: HttpClient> ClientBuilder<H> {
     /// Logs in to the Omada controller and returns an [`AuthSession`] that can
     /// be used to obtain an authorization code.
     ///
-    /// This is the first step of the authorization-code flow when no redirect
-    /// URL is configured on the Open API application.
+    /// Start here if the Open API application has no redirect URL.
     ///
     /// # Errors
     ///
@@ -496,7 +494,7 @@ impl<H: HttpClient> ClientBuilder<H> {
     }
 }
 
-// ── AuthSession ───────────────────────────────────────────────────────────────
+// -- AuthSession ---------------------------------------------------------------
 
 /// An active login session used to obtain an authorization code.
 ///
@@ -591,15 +589,15 @@ impl<H: HttpClient> AuthSession<H> {
     }
 }
 
-// ── OmadaClient ───────────────────────────────────────────────────────────────
+// -- OmadaClient ---------------------------------------------------------------
 
 /// Async client for the TP-Link Omada Open API.
 ///
 /// Holds a base URL, `omadacId`, and an authenticated HTTP session backed by
 /// any [`HttpClient`] implementation (defaulting to [`reqwest::Client`] when
-/// the `reqwest` feature is enabled). The client transparently refreshes its
-/// access token before it expires and is cheap to [`Clone`] when `H: Clone`
-/// (clones share the same token state and connection pool).
+/// the `reqwest` feature is enabled). It refreshes its access token before it
+/// expires. Cloning is cheap when `H: Clone`: clones share the token state and
+/// connection pool.
 #[cfg(feature = "reqwest")]
 #[derive(Clone)]
 pub struct OmadaClient<H = reqwest::Client> {
@@ -616,9 +614,9 @@ pub struct OmadaClient<H = reqwest::Client> {
 /// Async client for the TP-Link Omada Open API.
 ///
 /// Holds a base URL, `omadacId`, and an authenticated HTTP session backed by
-/// any [`HttpClient`] implementation. The client transparently refreshes its
-/// access token before it expires and is cheap to [`Clone`] when `H: Clone`
-/// (clones share the same token state and connection pool).
+/// any [`HttpClient`] implementation. It refreshes its access token before it
+/// expires. Cloning is cheap when `H: Clone`: clones share the token state and
+/// connection pool.
 #[cfg(not(feature = "reqwest"))]
 #[derive(Clone)]
 pub struct OmadaClient<H> {
@@ -690,7 +688,7 @@ where
 
 #[cfg(feature = "reqwest")]
 impl OmadaClient<reqwest::Client> {
-    // ── Builder ───────────────────────────────────────────────────────────────
+    // -- Builder ---------------------------------------------------------------
 
     /// Returns a [`ClientBuilder`] for configuring the default `reqwest`
     /// client before authentication (e.g. to disable TLS certificate
@@ -700,7 +698,7 @@ impl OmadaClient<reqwest::Client> {
         ClientBuilder::new()
     }
 
-    // ── Constructors ──────────────────────────────────────────────────────────
+    // -- Constructors ----------------------------------------------------------
 
     /// Authenticates with the **client credentials** grant and returns a ready
     /// client.
@@ -727,7 +725,7 @@ impl OmadaClient<reqwest::Client> {
     /// Exchanges an authorization code for an access token and returns a ready
     /// client.
     ///
-    /// The code is obtained either via the login-page redirect or by calling
+    /// Get the code from the login-page redirect or call
     /// [`OmadaClient::login`] followed by [`AuthSession::authorize_code`].
     ///
     /// For advanced configuration (e.g. disabling TLS certificate verification)
@@ -749,13 +747,12 @@ impl OmadaClient<reqwest::Client> {
             .await
     }
 
-    // ── Authorization-code flow helper ────────────────────────────────────────
+    // -- Authorization-code flow helper ----------------------------------------
 
     /// Logs in to the Omada controller and returns an [`AuthSession`] that can
     /// be used to obtain an authorization code.
     ///
-    /// This is the first step of the authorization-code flow when no redirect
-    /// URL is configured on the Open API application.
+    /// Start here if the Open API application has no redirect URL.
     ///
     /// For advanced configuration (e.g. disabling TLS certificate verification)
     /// use [`OmadaClient::builder`] instead. To bring your own HTTP client, use
@@ -794,7 +791,7 @@ impl<H: HttpClient> OmadaClient<H> {
         &self.http
     }
 
-    // ── Token management ──────────────────────────────────────────────────────
+    // -- Token management ------------------------------------------------------
 
     /// Fetches a fresh token, falling back to the `client_credentials` grant if
     /// the refresh token is rejected by the API on a client-credentials client.
@@ -878,11 +875,11 @@ impl<H: HttpClient> OmadaClient<H> {
         Ok(access)
     }
 
-    // ── API methods ───────────────────────────────────────────────────────────
+    // -- API methods -----------------------------------------------------------
 
     /// Returns one page of sites visible to the authenticated principal.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     /// Pass `search_key` to filter results by name.
     ///
     /// Prefer [`sites`](Self::sites) when you need to iterate over all results
@@ -922,10 +919,10 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Pass `search_key` to filter results by site name.
     ///
-    /// The stream is lazy: network requests are only made as the consumer polls
-    /// for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<Site>`; the stream terminates after the first error.
+    /// It yields `Result<Site>` items and stops after the first error.
     ///
     /// # Example
     ///
@@ -946,7 +943,7 @@ impl<H: HttpClient> OmadaClient<H> {
         })
     }
 
-    // ── WLAN group methods ────────────────────────────────────────────────────
+    // -- WLAN group methods ----------------------------------------------------
 
     /// Returns the list of WLAN groups for the given site.
     ///
@@ -1015,7 +1012,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── Scenario methods ──────────────────────────────────────────────────────
+    // -- Scenario methods ------------------------------------------------------
 
     /// Returns the list of available scenario names for use when creating or
     /// modifying a site.
@@ -1035,7 +1032,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .into_result()
     }
 
-    // ── Profile methods ───────────────────────────────────────────────────────
+    // -- Profile methods -------------------------------------------------------
 
     /// Returns the list of all group profiles for the given site.
     ///
@@ -1130,7 +1127,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── PPSK profile methods ──────────────────────────────────────────────────
+    // -- PPSK profile methods --------------------------------------------------
 
     /// Returns the list of all PPSK profiles for the given site.
     ///
@@ -1172,7 +1169,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .into_result()
     }
 
-    // ── RADIUS profile methods ────────────────────────────────────────────────
+    // -- RADIUS profile methods ------------------------------------------------
 
     /// Returns the list of all RADIUS profiles for the given site.
     ///
@@ -1274,11 +1271,11 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── SSID methods ─────────────────────────────────────────────────
+    // -- SSID methods -------------------------------------------------
 
     /// Returns one page of SSIDs for the given site WLAN group.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     ///
     /// Prefer [`ssids`](Self::ssids) when you need to iterate over all results
     /// with automatic pagination.
@@ -1311,10 +1308,10 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`Ssid`] for the
     /// given site WLAN group.
     ///
-    /// The stream is lazy: network requests are only made as the consumer polls
-    /// for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<Ssid>`; the stream terminates after the first error.
+    /// It yields `Result<Ssid>` items and stops after the first error.
     pub fn ssids(
         &self,
         site_id: impl Into<String>,
@@ -1697,7 +1694,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── AP methods ────────────────────────────────────────────────────────────
+    // -- AP methods ------------------------------------------------------------
 
     /// Returns overview information for the AP with the given MAC address.
     ///
@@ -1797,8 +1794,8 @@ impl<H: HttpClient> OmadaClient<H> {
             .into_result()
     }
 
-    /// Returns the P2P link speed test results for an AP. Only applicable to
-    /// P2P bridge devices.
+    /// Returns the P2P link speed test results for an AP. Only P2P bridge
+    /// devices support this request.
     ///
     /// # Errors
     ///
@@ -1918,7 +1915,7 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns a page of current VLAN assignments for an AP's ports.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     ///
     /// Prefer [`ap_port_vlans`](Self::ap_port_vlans) when you need to iterate
     /// over all results with automatic pagination.
@@ -1953,11 +1950,10 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`ApVlanSummary`]
     /// for an AP's ports.
     ///
-    /// The stream is lazy: network requests are only made as the consumer polls
-    /// for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<ApVlanSummary>`; the stream terminates after the first
-    /// error.
+    /// It yields `Result<ApVlanSummary>` items and stops after the first error.
     pub fn ap_port_vlans(
         &self,
         site_id: impl Into<String>,
@@ -3044,14 +3040,12 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── AP action methods ─────────────────────────────────────────────────────
+    // -- AP action methods -----------------------------------------------------
 
     /// Starts an RF scan on an AP.
     ///
-    /// Starts an RF scan on an AP.
-    ///
-    /// Wi-Fi connections will be interrupted for several minutes during the
-    /// scan. Pass `body.radio_id_list` to restrict scanning to specific bands
+    /// The scan interrupts Wi-Fi connections for several minutes. Set
+    /// `body.radio_id_list` to scan only specific bands
     /// (2.4 GHz = `0`, 5 GHz = `1`, 5 GHz-2 = `2`, 6 GHz = `3`); omit it or
     /// pass `&Default::default()` to scan all bands.
     ///
@@ -3083,7 +3077,7 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Starts a P2P link speed test originating from an AP.
     ///
-    /// Only applicable to P2P bridge devices.
+    /// Only P2P bridge devices support this test.
     ///
     /// # Errors
     ///
@@ -3255,7 +3249,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .into_result()
     }
 
-    // ── Site-level AP methods ─────────────────────────────────────────────────
+    // -- Site-level AP methods -------------------------------------------------
 
     /// Moves one or more APs from the given site to another site.
     ///
@@ -3285,11 +3279,11 @@ impl<H: HttpClient> OmadaClient<H> {
             .into_result()
     }
 
-    // ── Device methods ────────────────────────────────────────────────────────
+    // -- Device methods --------------------------------------------------------
 
     /// Returns one page of devices for the given site.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     /// Pass `params` to apply optional search, sort, and filter criteria.
     ///
     /// Prefer [`devices`](Self::devices) when you need to iterate over all
@@ -3346,11 +3340,10 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Pass `params` to apply optional search, sort, and filter criteria.
     ///
-    /// The stream is lazy: network requests are only made as the consumer
-    /// polls for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<DeviceInfo>`; the stream terminates after the first
-    /// error.
+    /// It yields `Result<DeviceInfo>` items and stops after the first error.
     pub fn devices(
         &self,
         site_id: impl Into<String>,
@@ -3369,11 +3362,11 @@ impl<H: HttpClient> OmadaClient<H> {
         })
     }
 
-    // ── LAN network methods ───────────────────────────────────────────────────
+    // -- LAN network methods ---------------------------------------------------
 
     /// Returns one page of LAN networks for the given site.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     ///
     /// The returned [`LanNetworkPage`] includes site-level capability metadata
     /// (e.g. `support_multi_vlan`, `dhcp_range_pool_size`) alongside the
@@ -3409,11 +3402,10 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`LanNetwork`] for
     /// the given site.
     ///
-    /// The stream is lazy: network requests are only made as the consumer
-    /// polls for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<LanNetwork>`; the stream terminates after the first
-    /// error.
+    /// It yields `Result<LanNetwork>` items and stops after the first error.
     pub fn lan_networks(&self, site_id: impl Into<String>) -> BoxStream<'_, Result<LanNetwork>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
         paginate(move |page_num| {
@@ -3427,11 +3419,11 @@ impl<H: HttpClient> OmadaClient<H> {
         })
     }
 
-    // ── LAN profile methods ───────────────────────────────────────────────────
+    // -- LAN profile methods ---------------------------------------------------
 
     /// Returns one page of LAN profiles for the given site.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     ///
     /// Prefer [`lan_profiles`](Self::lan_profiles) when you need to iterate
     /// over all results with automatic pagination.
@@ -3462,11 +3454,10 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`LanProfile`] for
     /// the given site.
     ///
-    /// The stream is lazy: network requests are only made as the consumer polls
-    /// for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<LanProfile>`; the stream terminates after the first
-    /// error.
+    /// It yields `Result<LanProfile>` items and stops after the first error.
     pub fn lan_profiles(&self, site_id: impl Into<String>) -> BoxStream<'_, Result<LanProfile>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
         paginate(move |page_num| {
@@ -3559,7 +3550,7 @@ impl<H: HttpClient> OmadaClient<H> {
             .check()
     }
 
-    // ── Switch methods ────────────────────────────────────────────────────────
+    // -- Switch methods --------------------------------------------------------
 
     /// Returns overview information for a switch.
     ///
@@ -3712,7 +3703,7 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns a page of VLAN interface configurations for a switch.
     ///
-    /// `page` is 1-based. `page_size` must be in the range 1–1000.
+    /// `page` is 1-based. `page_size` must be in the range 1-1000.
     ///
     /// Prefer [`switch_networks`](Self::switch_networks) when you need to
     /// iterate over all results with automatic pagination.
@@ -3747,11 +3738,10 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`SwitchNetwork`]
     /// for the given switch.
     ///
-    /// The stream is lazy: network requests are only made as the consumer
-    /// polls for more items. Dropping the stream early stops further requests.
+    /// The stream fetches pages only as you poll it. Drop it to stop further
+    /// requests.
     ///
-    /// Items are `Result<SwitchNetwork>`; the stream terminates after the
-    /// first error.
+    /// It yields `Result<SwitchNetwork>` items and stops after the first error.
     pub fn switch_networks(
         &self,
         site_id: impl Into<String>,
@@ -3866,7 +3856,7 @@ impl<H: HttpClient> OmadaClient<H> {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+// -- Tests ---------------------------------------------------------------------
 
 #[cfg(all(test, feature = "reqwest"))]
 mod tests {
@@ -3893,7 +3883,7 @@ mod tests {
         })
     }
 
-    // ── 2.2.1 Login ───────────────────────────────────────────────────────────
+    // -- 2.2.1 Login -----------------------------------------------------------
 
     /// POST /openapi/authorize/login
     ///   Query: client_id, omadac_id
@@ -3930,11 +3920,11 @@ mod tests {
         assert_eq!(session.session_id(), "2fc0ca155ab94957a9a9e6a3b00662ea");
     }
 
-    // ── 2.2.1 Authorization code ──────────────────────────────────────────────
+    // -- 2.2.1 Authorization code ----------------------------------------------
 
     /// Full authorization-code flow (no redirect URL):
-    ///   1. POST /openapi/authorize/login   → csrfToken + sessionId
-    ///   2. POST /openapi/authorize/code    → authorization code
+    ///   1. POST /openapi/authorize/login   -> csrfToken + sessionId
+    ///   2. POST /openapi/authorize/code    -> authorization code
     ///      Headers: Csrf-Token, Cookie: TPOMADA_SESSIONID=...
     ///      Query:   client_id, omadac_id, response_type=code
     ///   3. POST /openapi/authorize/token?grant_type=authorization_code&code=...
@@ -3944,7 +3934,7 @@ mod tests {
     async fn auth_code_flow_completes_full_handshake() {
         let server = MockServer::start().await;
 
-        // Step 1 — login
+        // Step 1: login
         Mock::given(method("POST"))
             .and(path("/openapi/authorize/login"))
             .and(query_param("client_id", CLIENT_ID))
@@ -3964,7 +3954,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // Step 2 — obtain authorization code
+        // Step 2: obtain authorization code
         Mock::given(method("POST"))
             .and(path("/openapi/authorize/code"))
             .and(query_param("client_id", CLIENT_ID))
@@ -3983,7 +3973,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // Step 3 — exchange code for access token
+        // Step 3: exchange code for access token
         Mock::given(method("POST"))
             .and(path("/openapi/authorize/token"))
             .and(query_param("grant_type", "authorization_code"))
@@ -4022,7 +4012,7 @@ mod tests {
         );
     }
 
-    // ── 2.3.1 Client credentials ──────────────────────────────────────────────
+    // -- 2.3.1 Client credentials ----------------------------------------------
 
     /// POST /openapi/authorize/token?grant_type=client_credentials
     ///   Body: { omadacId, client_id, client_secret }
@@ -4057,7 +4047,7 @@ mod tests {
         );
     }
 
-    // ── 2.2.4 / 2.3.3 Refresh token ──────────────────────────────────────────
+    // -- 2.2.4 / 2.3.3 Refresh token ------------------------------------------
 
     /// POST /openapi/authorize/token?grant_type=refresh_token&refresh_token=...
     ///   Body: { client_id, client_secret }
@@ -4115,7 +4105,7 @@ mod tests {
         );
     }
 
-    // ── sites() ───────────────────────────────────────────────────────────────
+    // -- sites() ---------------------------------------------------------------
 
     /// GET /openapi/v1/{omadacId}/sites?page=1&pageSize=10
     ///   Authorization: AccessToken={token}
@@ -4288,7 +4278,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // Page 1 — 2 items, totalRows=102 tells the client another page exists.
+        // Page 1: 2 items, totalRows=102 tells the client another page exists.
         Mock::given(method("GET"))
             .and(path(format!("/openapi/v1/{OMADAC_ID}/sites")))
             .and(query_param("page", "1"))
@@ -4310,7 +4300,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // Page 2 — 1 item, totalRows=102, fetched=200 >= 102 so no page 3.
+        // Page 2: 1 item, totalRows=102, fetched=200 >= 102 so no page 3.
         Mock::given(method("GET"))
             .and(path(format!("/openapi/v1/{OMADAC_ID}/sites")))
             .and(query_param("page", "2"))
@@ -4384,7 +4374,7 @@ mod tests {
         }
     }
 
-    // ── Error handling ────────────────────────────────────────────────────────
+    // -- Error handling --------------------------------------------------------
 
     /// A non-zero errorCode in the response body must surface as Error::Api.
     /// Error -44106: "The client id or client secret is invalid"
@@ -4413,7 +4403,7 @@ mod tests {
         }
     }
 
-    // ── wlan_groups() / create_wlan_group() / delete_wlan_group() ─────────────
+    // -- wlan_groups() / create_wlan_group() / delete_wlan_group() -------------
 
     const SITE_ID: &str = "6017de13f0b9840878c2e29b";
 
@@ -4609,7 +4599,7 @@ mod tests {
         }
     }
 
-    // ── scenarios() ───────────────────────────────────────────────────────────
+    // -- scenarios() -----------------------------------------------------------
 
     /// GET /openapi/v1/{omadacId}/scenarios
     ///   Authorization: AccessToken={token}
@@ -4652,7 +4642,7 @@ mod tests {
         );
     }
 
-    // ── group_profiles() ──────────────────────────────────────────────────────
+    // -- group_profiles() ------------------------------------------------------
 
     /// GET /openapi/v1/{omadacId}/sites/{siteId}/profiles/groups
     ///   Authorization: AccessToken={token}
@@ -4767,7 +4757,7 @@ mod tests {
         }
     }
 
-    // ── ppsk_profiles() / ppsk_profile() ──────────────────────────────────────
+    // -- ppsk_profiles() / ppsk_profile() --------------------------------------
 
     const PPSK_PROFILE_ID: &str = "ppsk-profile-001";
 
@@ -4937,8 +4927,8 @@ mod tests {
         assert_eq!(exp.expiration_type, Some(0));
     }
 
-    // ── radius_profiles() / create_radius_profile() / update_radius_profile()
-    //    / delete_radius_profile() ────────────────────────────────────────────
+    // -- radius_profiles() / create_radius_profile() / update_radius_profile()
+    //    / delete_radius_profile() --------------------------------------------
 
     const RADIUS_PROFILE_ID: &str = "radius-profile-001";
 
@@ -5229,12 +5219,12 @@ mod tests {
             .unwrap();
     }
 
-    // ── SSID methods ──────────────────────────────────────────────────────────
+    // -- SSID methods ----------------------------------------------------------
 
     const WLAN_ID: &str = "wlan-abc";
     const SSID_ID: &str = "ssid-xyz";
 
-    /// GET .../ssids?page=1&pageSize=10  →  Page<Ssid>
+    /// GET .../ssids?page=1&pageSize=10  ->  Page<Ssid>
     #[tokio::test]
     async fn ssids_page_returns_paged_list() {
         let server = MockServer::start().await;
@@ -5362,7 +5352,7 @@ mod tests {
             .unwrap();
     }
 
-    /// GET .../ssids/{ssidId}  →  SsidDetail
+    /// GET .../ssids/{ssidId}  ->  SsidDetail
     #[tokio::test]
     async fn ssid_returns_detail() {
         let server = MockServer::start().await;
@@ -5421,7 +5411,7 @@ mod tests {
         assert_eq!(psk.encryption_psk, 3);
     }
 
-    /// DELETE .../ssids/{ssidId}  →  ()
+    /// DELETE .../ssids/{ssidId}  ->  ()
     #[tokio::test]
     async fn delete_ssid_succeeds() {
         let server = MockServer::start().await;
@@ -6015,7 +6005,7 @@ mod tests {
         }
     }
 
-    // ── devices_page() / devices() ────────────────────────────────────────────
+    // -- devices_page() / devices() --------------------------------------------
 
     /// GET /openapi/v1/{omadacId}/sites/{siteId}/devices
     ///   Query: page, pageSize
@@ -6183,7 +6173,7 @@ mod tests {
         }
     }
 
-    // ── lan_networks_page() / lan_networks() ──────────────────────────────────
+    // -- lan_networks_page() / lan_networks() ----------------------------------
 
     /// GET /openapi/v3/{omadacId}/sites/{siteId}/lan-networks
     ///   Query: page, pageSize
@@ -6304,7 +6294,7 @@ mod tests {
         }
     }
 
-    // ── lan_profiles_page() / create_lan_profile() / delete_lan_profile() / update_lan_profile() ──
+    // -- lan_profiles_page() / create_lan_profile() / delete_lan_profile() / update_lan_profile() --
 
     fn lan_profile_body() -> serde_json::Value {
         serde_json::json!({
@@ -7769,8 +7759,8 @@ mod http_client_tests {
         assert_eq!(t4.unwrap().as_ref(), "AT-singleflight");
     }
 
-    /// A `client_credentials` client transparently re-authenticates if its
-    /// refresh token has expired.
+    /// A `client_credentials` client re-authenticates if its refresh token
+    /// has expired.
     #[tokio::test]
     async fn client_credentials_falls_back_to_reauth_when_refresh_rejected() {
         let server = MockServer::start().await;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page<T> {
-    /// Total rows of all items.
+    /// Total number of rows across all pages.
     pub total_rows: i64,
     /// Current page number.
     pub current_page: i32,

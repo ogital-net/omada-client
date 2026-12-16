@@ -8,8 +8,7 @@
 //!
 //! # Required environment variables
 //!
-//! These can be set in the environment or in a `.env` file in the working
-//! directory:
+//! Set these in the environment or in a `.env` file in the working directory:
 //!
 //! | Variable              | Description                            |
 //! |-----------------------|----------------------------------------|
