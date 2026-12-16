@@ -262,9 +262,9 @@ fn transitive_closure(
         if skip.contains(&name) || selected.contains(&name) {
             continue;
         }
-        let schema = schemas.get(&name).unwrap_or_else(|| {
-            panic!("referenced schema `{name}` was not found in oas.json")
-        });
+        let schema = schemas
+            .get(&name)
+            .unwrap_or_else(|| panic!("referenced schema `{name}` was not found in oas.json"));
         if is_api_envelope(schema) {
             continue;
         }
@@ -348,9 +348,9 @@ fn is_api_envelope(schema: &Schema) -> bool {
 fn unwrap_pure_grid(schema: &Schema) -> Option<&str> {
     let props = &schema.properties;
     let is_pure_grid = props.contains_key("data")
-        && props.keys().all(|k| {
-            k == "totalRows" || k == "currentPage" || k == "currentSize" || k == "data"
-        });
+        && props
+            .keys()
+            .all(|k| k == "totalRows" || k == "currentPage" || k == "currentSize" || k == "data");
     if !is_pure_grid {
         return None;
     }

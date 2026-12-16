@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     let site_name = &args[1];
-    let ap_mac = &args[2];
+    let ap_mac = args[2].parse::<omada_client::MacAddress>()?;
 
     let base_url = std::env::var("OMADA_BASE_URL")?;
     let omadac_id = std::env::var("OMADA_OMADAC_ID")?;

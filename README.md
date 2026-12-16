@@ -141,7 +141,7 @@ async fn main() -> omada_client::Result<()> {
     ).await?;
 
     let site_id = "site-abc";
-    let ap_mac = "AA-BB-CC-DD-EE-FF";
+    let ap_mac = "AA-BB-CC-DD-EE-FF".parse().expect("valid AP MAC address");
 
     let mut cfg = client.ap_general_config(site_id, ap_mac).await?;
     cfg.name = Some("lobby-ap".to_owned());
@@ -197,7 +197,7 @@ async fn main() -> omada_client::Result<()> {
     ).await?;
 
     let site_id = "site-abc";
-    let switch_mac = "AA-BB-CC-00-11-22";
+    let switch_mac = "AA-BB-CC-00-11-22".parse().expect("valid switch MAC address");
     let port = "3";
 
     client.update_switch_port(site_id, switch_mac, port, &SwitchPortConfig {

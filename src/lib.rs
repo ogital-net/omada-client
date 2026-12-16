@@ -17,15 +17,15 @@ compile_error!(
 /// or `simd-json` feature flag.
 #[cfg(feature = "serde_json")]
 mod json {
-    pub use serde_json::{from_slice, to_vec, Error, Value};
+    pub use serde_json::{Error, Value, from_slice, to_vec};
 }
 #[cfg(feature = "sonic-rs")]
 mod json {
-    pub use sonic_rs::{from_slice, to_vec, Error, Value};
+    pub use sonic_rs::{Error, Value, from_slice, to_vec};
 }
 #[cfg(feature = "simd-json")]
 mod json {
-    pub use simd_json::{to_vec, Error, OwnedValue as Value};
+    pub use simd_json::{Error, OwnedValue as Value, to_vec};
     pub fn from_slice<T>(input: &[u8]) -> Result<T, Error>
     where
         T: for<'de> serde::Deserialize<'de>,
@@ -53,16 +53,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{lock::Mutex as AsyncMutex, stream::BoxStream, StreamExt as _};
+use futures_util::{StreamExt as _, lock::Mutex as AsyncMutex, stream::BoxStream};
 use serde::{Deserialize, Serialize};
 
 pub use bytes;
 pub use http;
+pub use mac48::MacAddress;
 
 pub mod http_client;
-pub use http_client::{BoxError, HttpClient};
 #[cfg(feature = "hyper-util")]
 pub use http_client::HyperUtilError;
+pub use http_client::{BoxError, HttpClient};
 
 use http_client::HttpClientExt as _;
 
@@ -645,38 +646,10 @@ impl<H: fmt::Debug> fmt::Debug for OmadaClient<H> {
     }
 }
 
-/// Normalizes a MAC address string to the `AA-BB-CC-DD-EE-FF` format required
-/// by AP path parameters. Accepts colons, dashes, or no separators; upper or
-/// lower case hex digits.
-fn format_mac<'a>(s: &str, buf: &'a mut [u8; 17]) -> &'a str {
-    let mut i = 0usize;
-    for b in s.bytes() {
-        let h = if (b > b'@' && b < b'G') || (b > b'/' && b < b':') {
-            b
-        } else if b > b'`' && b < b'g' {
-            b ^ 0x20 // to uppercase: clear bit 5
-        } else {
-            continue;
-        };
-        if i < 17 {
-            buf[i] = h;
-            i += 1;
-            if i < 17 && (i + 1).is_multiple_of(3) {
-                buf[i] = b'-';
-                i += 1;
-            }
-        }
-        if i >= 17 {
-            break;
-        }
-    }
-    let len = if i > 0 && buf[i - 1] == b'-' {
-        i - 1
-    } else {
-        i
-    };
-    // All bytes written are ASCII hex digits and '-'.
-    std::str::from_utf8(&buf[..len]).unwrap_or_default()
+/// Normalizes a MAC address to the `AA-BB-CC-DD-EE-FF` format required by Omada.
+#[inline]
+fn format_mac(address: MacAddress, buf: &mut mac48::Buffer) -> &str {
+    address.format(mac48::MacAddressFormat::MultiDashUpper, buf)
 }
 
 /// Default page size used by the streaming pagination helpers.
@@ -1728,20 +1701,19 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns overview information for the AP with the given MAC address.
     ///
-    /// The MAC address is normalised to `AA-BB-CC-DD-EE-FF` format
-    /// automatically; colons, dashes, or no separators are all accepted.
+    /// The MAC address is formatted as `AA-BB-CC-DD-EE-FF` in the request URL.
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code (e.g. `-39303` when the AP does not exist).
-    pub async fn ap(&self, site_id: &str, ap_mac: &str) -> Result<ApOverview> {
+    pub async fn ap(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApOverview> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1760,14 +1732,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_wired_uplink(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApWiredUplinkStatus> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/wired-uplink",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1786,14 +1758,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_wired_downlink(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApWiredDownlinkStatus> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/wired-downlink",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1809,13 +1781,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_vlan_config(&self, site_id: &str, ap_mac: &str) -> Result<ApVlanConfig> {
+    pub async fn ap_vlan_config(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApVlanConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/vlan",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1835,14 +1807,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_speed_test_result(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApSpeedTestResults> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/speed-test-result",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1858,13 +1830,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_snmp_config(&self, site_id: &str, ap_mac: &str) -> Result<ApSnmpConfig> {
+    pub async fn ap_snmp_config(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApSnmpConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/snmp",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1880,13 +1852,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_rf_scan_result(&self, site_id: &str, ap_mac: &str) -> Result<ApRfScanResult> {
+    pub async fn ap_rf_scan_result(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApRfScanResult> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v2/{}/sites/{site_id}/aps/{}/rf-scan-result",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1902,13 +1878,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_radios(&self, site_id: &str, ap_mac: &str) -> Result<ApRadiosDetail> {
+    pub async fn ap_radios(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApRadiosDetail> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/radios",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1924,13 +1900,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_ports(&self, site_id: &str, ap_mac: &str) -> Result<Vec<ApLanPort>> {
+    pub async fn ap_ports(&self, site_id: &str, ap_mac: MacAddress) -> Result<Vec<ApLanPort>> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ports",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1954,7 +1930,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_port_vlans_page(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         page: u32,
         page_size: u32,
     ) -> Result<Page<ApVlanSummary>> {
@@ -1963,7 +1939,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/port-vlans",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -1985,16 +1961,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub fn ap_port_vlans(
         &self,
         site_id: impl Into<String>,
-        ap_mac: impl Into<String>,
+        ap_mac: MacAddress,
     ) -> BoxStream<'_, Result<ApVlanSummary>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
-        let ap_mac: Arc<str> = Arc::from(ap_mac.into());
         paginate(move |page_num| {
             let site_id = site_id.clone();
-            let ap_mac = ap_mac.clone();
             async move {
                 let page = self
-                    .ap_port_vlans_page(&site_id, &ap_mac, page_num, PAGE_SIZE)
+                    .ap_port_vlans_page(&site_id, ap_mac, page_num, PAGE_SIZE)
                     .await?;
                 Ok((page.total_rows, page.data))
             }
@@ -2010,14 +1984,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_paring_window_result(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApBridgeParingWindowResult> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/paring-window-result",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2033,13 +2007,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_p2p_info(&self, site_id: &str, ap_mac: &str) -> Result<ApP2pInfo> {
+    pub async fn ap_p2p_info(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApP2pInfo> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/p2pInfo",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2058,14 +2032,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_mesh_statistics(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApMeshStatistics> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/mesh/statistics",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2081,13 +2055,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_lldp_config(&self, site_id: &str, ap_mac: &str) -> Result<ApLldpConfig> {
+    pub async fn ap_lldp_config(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApLldpConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/lldp",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2103,13 +2077,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_general_config(&self, site_id: &str, ap_mac: &str) -> Result<ApGeneralConfig> {
+    pub async fn ap_general_config(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApGeneralConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/general-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2128,7 +2106,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_general_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApGeneralConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2136,7 +2114,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/general-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2153,13 +2131,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_ip_setting(&self, site_id: &str, ap_mac: &str) -> Result<ApIpSetting> {
+    pub async fn ap_ip_setting(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApIpSetting> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ip-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2178,7 +2156,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_ip_setting(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApIpSetting,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2186,7 +2164,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ip-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2203,13 +2181,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_ipv6_setting(&self, site_id: &str, ap_mac: &str) -> Result<ApIpv6Setting> {
+    pub async fn ap_ipv6_setting(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApIpv6Setting> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ipv6-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2228,7 +2210,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_ipv6_setting(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApIpv6Setting,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2236,7 +2218,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ipv6-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2253,13 +2235,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_radio_config(&self, site_id: &str, ap_mac: &str) -> Result<ApRadiosConfig> {
+    pub async fn ap_radio_config(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApRadiosConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/radio-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2278,7 +2264,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_radio_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApRadiosConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2286,7 +2272,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/radio-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2303,13 +2289,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_ofdma_config(&self, site_id: &str, ap_mac: &str) -> Result<ApOfdmaConfig> {
+    pub async fn ap_ofdma_config(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApOfdmaConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ofdma",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2328,7 +2318,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_ofdma_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApOfdmaConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2336,7 +2326,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ofdma",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2353,13 +2343,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_qos_config(&self, site_id: &str, ap_mac: &str) -> Result<ApQosConfig> {
+    pub async fn ap_qos_config(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApQosConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/qos",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2378,7 +2368,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_qos_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApQosConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2386,7 +2376,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/qos",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2406,14 +2396,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_load_balance_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApLoadBalanceConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/load-balance",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2432,7 +2422,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_load_balance_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApLoadBalanceConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2440,7 +2430,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/load-balance",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2457,13 +2447,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_trunk_setting(&self, site_id: &str, ap_mac: &str) -> Result<ApTrunkSetting> {
+    pub async fn ap_trunk_setting(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApTrunkSetting> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/trunk-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2482,7 +2476,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_trunk_setting(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApTrunkSetting,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2490,7 +2484,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/trunk-setting",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2511,7 +2505,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_service_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApServicesConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2519,7 +2513,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/service-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2536,13 +2530,17 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_bridge_config(&self, site_id: &str, ap_mac: &str) -> Result<ApBridgeConfig> {
+    pub async fn ap_bridge_config(
+        &self,
+        site_id: &str,
+        ap_mac: MacAddress,
+    ) -> Result<ApBridgeConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/bridge",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2561,7 +2559,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_bridge_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApBridgeConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2569,7 +2567,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/bridge",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2589,14 +2587,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_antenna_gain(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApAntennaGainConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/antenna-gain",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2615,7 +2613,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_antenna_gain(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApAntennaGainConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2623,7 +2621,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/antenna-gain",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -2646,14 +2644,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_uplink_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<Vec<ApUplinkConfig>> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/uplink-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2672,7 +2670,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_uplink_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApUplinkConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2680,7 +2678,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/uplink-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2700,14 +2698,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_power_saving_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApPowerSavingConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/power-saving",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2726,7 +2724,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_power_saving_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApPowerSavingConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2734,7 +2732,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/power-saving",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2754,14 +2752,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_management_wlan(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApManagementWlan> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/management-wlan",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2780,7 +2778,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_management_wlan(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApManagementWlan,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2788,7 +2786,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/management-wlan",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2808,14 +2806,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_channel_limit_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApChannelLimitConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/channel-limit",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2834,7 +2832,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_channel_limit_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApChannelLimitConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2842,7 +2840,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/channel-limit",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2863,7 +2861,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_channel_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApChannelConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2871,7 +2869,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/channel-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2891,14 +2889,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_ant_switch_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApAntSwitchConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ant-switch",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2917,7 +2915,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_ant_switch_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApAntSwitchConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2925,7 +2923,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ant-switch",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2943,13 +2941,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_afc_config(&self, site_id: &str, ap_mac: &str) -> Result<ApAfcConfig> {
+    pub async fn ap_afc_config(&self, site_id: &str, ap_mac: MacAddress) -> Result<ApAfcConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/afc-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -2968,7 +2966,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_afc_config(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApAfcConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -2976,7 +2974,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/afc-config",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -2996,7 +2994,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_wlan_group(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &UpdateApWlanGroupRequest,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -3004,7 +3002,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/wlan-group",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -3026,7 +3024,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_ap_port(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         port: &str,
         body: &UpdateApLanPort,
     ) -> Result<()> {
@@ -3035,7 +3033,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/ports/{port}",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -3064,7 +3062,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_start_rf_scan(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &RfScanCommand,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -3072,7 +3070,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v2/{}/sites/{site_id}/aps/{}/start-rf-scan",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3094,7 +3092,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_start_speed_test(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApSpeedTestCommand,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -3102,7 +3100,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/start-speed-test",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3119,13 +3117,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_start_paring_window(&self, site_id: &str, ap_mac: &str) -> Result<()> {
+    pub async fn ap_start_paring_window(&self, site_id: &str, ap_mac: MacAddress) -> Result<()> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/start-paring-window",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3141,13 +3139,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_stop_paring_window(&self, site_id: &str, ap_mac: &str) -> Result<()> {
+    pub async fn ap_stop_paring_window(&self, site_id: &str, ap_mac: MacAddress) -> Result<()> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/stop-paring-window",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3163,13 +3161,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_spectral_scan_start(&self, site_id: &str, ap_mac: &str) -> Result<()> {
+    pub async fn ap_spectral_scan_start(&self, site_id: &str, ap_mac: MacAddress) -> Result<()> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/spectral-scan-start",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3185,13 +3183,13 @@ impl<H: HttpClient> OmadaClient<H> {
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code.
-    pub async fn ap_spectral_scan_stop(&self, site_id: &str, ap_mac: &str) -> Result<()> {
+    pub async fn ap_spectral_scan_stop(&self, site_id: &str, ap_mac: MacAddress) -> Result<()> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/spectral-scan-stop",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3210,7 +3208,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_full_channel_detect_start(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
         body: &ApFullChannelDetectRequest,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -3218,7 +3216,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/full-channel-detect-start",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3240,14 +3238,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn ap_location_from_gps(
         &self,
         site_id: &str,
-        ap_mac: &str,
+        ap_mac: MacAddress,
     ) -> Result<ApLocationConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/aps/{}/location-gps",
             self.base_url,
             self.omadac_id,
-            format_mac(ap_mac, &mut [0u8; 17])
+            format_mac(ap_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3565,20 +3563,19 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns overview information for a switch.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
+    /// The MAC address is formatted as `AA-BB-CC-DD-EE-FF` in the request URL.
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
     /// error code (e.g. `-39050` when the device does not exist).
-    pub async fn switch(&self, site_id: &str, switch_mac: &str) -> Result<SwitchInfo> {
+    pub async fn switch(&self, site_id: &str, switch_mac: MacAddress) -> Result<SwitchInfo> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -3590,9 +3587,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns the general configuration of a switch.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
-    ///
     /// # Errors
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
@@ -3600,14 +3594,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn switch_general_config(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
     ) -> Result<SwitchGeneralConfig> {
         let token = self.valid_access_token().await?;
         let url = format!(
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/general-config",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -3619,9 +3613,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Updates the general configuration of a switch.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
-    ///
     /// # Errors
     ///
     /// Returns an error if the HTTP request fails or the API returns a non-zero
@@ -3629,7 +3620,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_switch_general_config(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
         body: &SwitchGeneralConfig,
     ) -> Result<()> {
         let token = self.valid_access_token().await?;
@@ -3637,7 +3628,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/general-config",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -3650,8 +3641,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Modifies the configuration of a single switch port.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
     /// `port` is the port number as a string (e.g. `"1"`).
     ///
     /// Only the fields set (non-`None`) in `body` will be sent to the API.
@@ -3663,7 +3652,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_switch_port(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
         port: &str,
         body: &SwitchPortConfig,
     ) -> Result<()> {
@@ -3672,7 +3661,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/ports/{port}",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .patch(&url)
@@ -3685,8 +3674,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Sets the LAN profile bound to a switch port.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
     /// `port` is the port number as a string (e.g. `"1"`).
     /// `profile_id` is the profile ID to bind.
     ///
@@ -3698,7 +3685,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn set_switch_port_profile(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
         port: &str,
         profile_id: &str,
     ) -> Result<()> {
@@ -3712,7 +3699,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/ports/{port}/profile",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .put(&url)
@@ -3725,8 +3712,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Returns a page of VLAN interface configurations for a switch.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
     /// `page` is 1-based. `page_size` must be in the range 1–1000.
     ///
     /// Prefer [`switch_networks`](Self::switch_networks) when you need to
@@ -3739,7 +3724,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn switch_networks_page(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
         page: u32,
         page_size: u32,
     ) -> Result<SwitchNetworksPage> {
@@ -3748,7 +3733,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/networks",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .get(&url)
@@ -3762,9 +3747,6 @@ impl<H: HttpClient> OmadaClient<H> {
     /// Returns a [`futures_util::Stream`] that yields every [`SwitchNetwork`]
     /// for the given switch.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
-    ///
     /// The stream is lazy: network requests are only made as the consumer
     /// polls for more items. Dropping the stream early stops further requests.
     ///
@@ -3773,16 +3755,14 @@ impl<H: HttpClient> OmadaClient<H> {
     pub fn switch_networks(
         &self,
         site_id: impl Into<String>,
-        switch_mac: impl Into<String>,
+        switch_mac: MacAddress,
     ) -> BoxStream<'_, Result<SwitchNetwork>> {
         let site_id: Arc<str> = Arc::from(site_id.into());
-        let switch_mac: Arc<str> = Arc::from(switch_mac.into());
         paginate(move |page_num| {
             let site_id = site_id.clone();
-            let switch_mac = switch_mac.clone();
             async move {
                 let page = self
-                    .switch_networks_page(&site_id, &switch_mac, page_num, PAGE_SIZE)
+                    .switch_networks_page(&site_id, switch_mac, page_num, PAGE_SIZE)
                     .await?;
                 Ok((page.total_rows, page.data))
             }
@@ -3791,8 +3771,6 @@ impl<H: HttpClient> OmadaClient<H> {
 
     /// Modifies the VLAN interface configuration of a switch network.
     ///
-    /// `switch_mac` is the MAC address of the switch in any common format
-    /// (e.g. `AA-BB-CC-DD-EE-FF`, `aa:bb:cc:dd:ee:ff`).
     /// `network_id` is the network ID returned by [`OmadaClient::switch_networks_page`].
     ///
     /// # Errors
@@ -3803,7 +3781,7 @@ impl<H: HttpClient> OmadaClient<H> {
     pub async fn update_switch_network(
         &self,
         site_id: &str,
-        switch_mac: &str,
+        switch_mac: MacAddress,
         network_id: &str,
         body: &SwitchNetwork,
     ) -> Result<()> {
@@ -3812,7 +3790,7 @@ impl<H: HttpClient> OmadaClient<H> {
             "{}/openapi/v1/{}/sites/{site_id}/switches/{}/networks/{network_id}",
             self.base_url,
             self.omadac_id,
-            format_mac(switch_mac, &mut [0u8; 17])
+            format_mac(switch_mac, &mut mac48::Buffer::default())
         );
         self.http
             .post(&url)
@@ -3894,8 +3872,8 @@ impl<H: HttpClient> OmadaClient<H> {
 mod tests {
     use super::*;
     use wiremock::{
-        matchers::{body_partial_json, header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path, query_param},
     };
 
     const CLIENT_ID: &str = "29f2fdbeb5a84d50b9b1cdd08cd1a3ff";
@@ -6629,6 +6607,7 @@ mod tests {
     }
 
     const SWITCH_MAC: &str = "AA-BB-CC-DD-EE-FF";
+    const SWITCH_ADDRESS: MacAddress = MacAddress::new([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
 
     /// GET switch info returns a populated SwitchInfo.
     #[tokio::test]
@@ -6686,7 +6665,7 @@ mod tests {
                 .await
                 .unwrap();
 
-        let info = client.switch(SITE_ID, SWITCH_MAC).await.unwrap();
+        let info = client.switch(SITE_ID, SWITCH_ADDRESS).await.unwrap();
 
         assert_eq!(info.mac.as_deref(), Some("AA-BB-CC-DD-EE-FF"));
         assert_eq!(info.ip.as_deref(), Some("192.168.1.2"));
@@ -6734,7 +6713,7 @@ mod tests {
                 .await
                 .unwrap();
 
-        let err = client.switch(SITE_ID, SWITCH_MAC).await.unwrap_err();
+        let err = client.switch(SITE_ID, SWITCH_ADDRESS).await.unwrap_err();
 
         match err {
             Error::Api { error_code, .. } => assert_eq!(error_code, -39050),
@@ -6785,7 +6764,7 @@ mod tests {
         };
 
         client
-            .update_switch_port(SITE_ID, SWITCH_MAC, PORT, &body)
+            .update_switch_port(SITE_ID, SWITCH_ADDRESS, PORT, &body)
             .await
             .unwrap();
     }
@@ -6829,7 +6808,7 @@ mod tests {
         };
 
         let err = client
-            .update_switch_port(SITE_ID, SWITCH_MAC, PORT, &body)
+            .update_switch_port(SITE_ID, SWITCH_ADDRESS, PORT, &body)
             .await
             .unwrap_err();
 
@@ -6875,7 +6854,7 @@ mod tests {
                 .unwrap();
 
         client
-            .set_switch_port_profile(SITE_ID, SWITCH_MAC, PORT, PROFILE_ID)
+            .set_switch_port_profile(SITE_ID, SWITCH_ADDRESS, PORT, PROFILE_ID)
             .await
             .unwrap();
     }
@@ -6914,7 +6893,7 @@ mod tests {
                 .unwrap();
 
         let err = client
-            .set_switch_port_profile(SITE_ID, SWITCH_MAC, PORT, PROFILE_ID)
+            .set_switch_port_profile(SITE_ID, SWITCH_ADDRESS, PORT, PROFILE_ID)
             .await
             .unwrap_err();
 
@@ -6982,7 +6961,7 @@ mod tests {
                 .unwrap();
 
         let page = client
-            .switch_networks_page(SITE_ID, SWITCH_MAC, 1, 10)
+            .switch_networks_page(SITE_ID, SWITCH_ADDRESS, 1, 10)
             .await
             .unwrap();
 
@@ -7033,7 +7012,7 @@ mod tests {
                 .unwrap();
 
         let err = client
-            .switch_networks_page(SITE_ID, SWITCH_MAC, 1, 10)
+            .switch_networks_page(SITE_ID, SWITCH_ADDRESS, 1, 10)
             .await
             .unwrap_err();
 
@@ -7093,7 +7072,7 @@ mod tests {
         };
 
         client
-            .update_switch_network(SITE_ID, SWITCH_MAC, NETWORK_ID, &body)
+            .update_switch_network(SITE_ID, SWITCH_ADDRESS, NETWORK_ID, &body)
             .await
             .unwrap();
     }
@@ -7147,7 +7126,7 @@ mod tests {
         };
 
         let err = client
-            .update_switch_network(SITE_ID, SWITCH_MAC, NETWORK_ID, &body)
+            .update_switch_network(SITE_ID, SWITCH_ADDRESS, NETWORK_ID, &body)
             .await
             .unwrap_err();
 
@@ -7197,7 +7176,7 @@ mod tests {
                 .unwrap();
 
         let cfg = client
-            .switch_general_config(SITE_ID, SWITCH_MAC)
+            .switch_general_config(SITE_ID, SWITCH_ADDRESS)
             .await
             .unwrap();
 
@@ -7253,7 +7232,7 @@ mod tests {
         };
 
         client
-            .update_switch_general_config(SITE_ID, SWITCH_MAC, &body)
+            .update_switch_general_config(SITE_ID, SWITCH_ADDRESS, &body)
             .await
             .unwrap();
     }
@@ -7291,7 +7270,7 @@ mod tests {
                 .unwrap();
 
         let err = client
-            .switch_general_config(SITE_ID, SWITCH_MAC)
+            .switch_general_config(SITE_ID, SWITCH_ADDRESS)
             .await
             .unwrap_err();
 
@@ -7305,20 +7284,20 @@ mod tests {
 #[cfg(test)]
 mod http_client_tests {
     use std::error::Error as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use bytes::Bytes;
     use futures_util::TryStreamExt as _;
     use http::{HeaderValue, Request, Response};
     use http_body_util::{BodyExt as _, Full};
     use hyper_util::{
-        client::legacy::{connect::HttpConnector, Client as HyperLegacyClient},
+        client::legacy::{Client as HyperLegacyClient, connect::HttpConnector},
         rt::TokioExecutor,
     };
     use wiremock::{
-        matchers::{body_partial_json, header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path, query_param},
     };
 
     use super::*;
@@ -7521,7 +7500,10 @@ mod http_client_tests {
             .unwrap();
 
         client.refresh_token().await.unwrap();
-        assert_eq!(client.http_client().request_count.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            client.http_client().request_count.load(Ordering::Relaxed),
+            4
+        );
     }
 
     /// Errors returned by a custom `HttpClient` surface as `Error::Http` and
@@ -7684,27 +7666,11 @@ mod http_client_tests {
         }
     }
 
-    /// `format_mac` handles valid MACs in multiple formats and short/malformed
-    /// inputs without trailing NUL bytes or trailing dashes.
     #[test]
-    fn format_mac_handles_valid_and_short_inputs() {
-        let mut buf = [0u8; 17];
-        assert_eq!(
-            format_mac("aa:bb:cc:dd:ee:ff", &mut buf),
-            "AA-BB-CC-DD-EE-FF"
-        );
-        assert_eq!(format_mac("aabbccddeeff", &mut buf), "AA-BB-CC-DD-EE-FF");
-        assert_eq!(
-            format_mac("AA-BB-CC-DD-EE-FF", &mut buf),
-            "AA-BB-CC-DD-EE-FF"
-        );
-
-        let mut short_buf = [0u8; 17];
-        assert_eq!(format_mac("ab:cd", &mut short_buf), "AB-CD");
-        assert!(!format_mac("ab:cd", &mut short_buf).contains('\0'));
-
-        let mut empty_buf = [0u8; 17];
-        assert_eq!(format_mac("", &mut empty_buf), "");
+    fn format_mac_uses_uppercase_hyphens() {
+        let mut buf = mac48::Buffer::default();
+        let address = MacAddress::new([0x01, 0x23, 0x45, 0xab, 0xcd, 0xef]);
+        assert_eq!(format_mac(address, &mut buf), "01-23-45-AB-CD-EF");
     }
 
     /// `Debug` implementations on `OmadaClient` and `AuthSession` redact secrets.
